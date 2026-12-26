@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 const hidden = !!process.env.JARVIS_HIDDEN;
 const exe = resolve(process.env.JARVIS_EXE ?? "src-tauri/target/release/jarvis.exe"), shots = process.argv[2], camera = process.env.JARVIS_CAMERA;
 const dir = mkdtempSync(join(tmpdir(), "jarvis-v7-")), port = 9361, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: true, hands_enabled: true, ai_enabled: false, key_open: "ctrl+alt+f9", key_talk: "ctrl+alt+f10", key_ask: "ctrl+alt+f11", key_stop: "ctrl+alt+f12" }));
+writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: process.env.JARVIS_ONLY !== "10", hands_enabled: true, ai_enabled: false, key_open: "ctrl+alt+f9", key_talk: "ctrl+alt+f10", key_ask: "ctrl+alt+f11", key_stop: "ctrl+alt+f12" }));
 const until = async (what, check, ms = 15000) => { let last; for (const end = Date.now() + ms; Date.now() < end; await sleep(60)) { try { const v = await check(); if (v) return v; } catch (e) { last = e; } } throw new Error(`Timed out waiting for ${what}${last ? `: ${last.message}` : ""}`); };
 const typed = { answers: [], received: [] };
 const pretend = createServer((q, a) => { let body = ""; q.on("data", (d) => { body += d; }).on("end", () => { typed.received.push(JSON.parse(body)); const parts = typed.answers.shift(); if (!parts) return a.writeHead(429).end("quota"); a.writeHead(200, { "Content-Type": "text/event-stream" }); for (const p of parts) a.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [p] } }] })}\r\n\r\n`); a.end(); }); });
@@ -26,6 +26,8 @@ const NATIVE = `Add-Type -ReferencedAssemblies System.Drawing 'using System; usi
   public static string Color(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b)) { g.CopyFromScreen(x, y, 0, 0, new Size(1, 1)); var c = b.GetPixel(0, 0); return c.R + "," + c.G + "," + c.B; } }
   public static void Shot(int x, int y, int w, int h, string to) { SetProcessDpiAwarenessContext((IntPtr)(-4)); using (var b = new Bitmap(w, h)) using (var g = Graphics.FromImage(b)) { g.CopyFromScreen(x, y, 0, 0, new Size(w, h)); b.Save(to); } }
   public static void Mouse(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); SetCursorPos(x, y); }
+  [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint m, uint k); [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+  public static bool Free(uint mods, uint key) { var ok = RegisterHotKey(IntPtr.Zero, 7, mods, key); if (ok) UnregisterHotKey(IntPtr.Zero, 7); return ok; }
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int hh, uint f);
   public static void Put(uint pid, string title, int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); var s = new StringBuilder(200); GetWindowText(h, s, 200); if (p == pid && s.ToString() == title) SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, 0x15); return true; }, IntPtr.Zero); } }'; `;
 const native = (command) => { const r = spawnSync("powershell", ["-NoProfile", "-Command", NATIVE + command], { encoding: "utf8", timeout: 30000 }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
@@ -42,6 +44,8 @@ async function attach(page) {
   const socket = new WebSocket(page.webSocketDebuggerUrl), waiting = new Map(), errors = []; let next = 0;
   await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
   socket.onmessage = ({ data }) => { const m = JSON.parse(data); if (m.id) { waiting.get(m.id)?.(m); waiting.delete(m.id); } else if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); };
+  // A page that closes never answers. Without this its question would wait for ever.
+  socket.onclose = () => { waiting.forEach((done) => done({ error: "the page closed" })); waiting.clear(); };
   const cdp = (method, params = {}) => new Promise((ok) => { waiting.set(++next, (m) => ok(m.result ?? m)); socket.send(JSON.stringify({ id: next, method, params })); });
   await cdp("Runtime.enable");
   const js = async (expression) => { const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? JSON.stringify(r.exceptionDetails.exception?.value) ?? r.exceptionDetails.text); return r.result?.value; };
@@ -240,11 +244,45 @@ try {
     console.log("9  he stands still, whole and clickable while something waits for a yes, and follows again after it");
   }
 
-  // 8. What each state costs, only when asked for: JARVIS_ONLY=8.
-  if (only?.includes("8")) {
+  // 10. The first start: choosing him, a name, other keys, and the list card. Needs a JARVIS nobody has set up.
+  if (only?.join() === "10") {
+    const main = await page("", 20000), saved = async () => (await invoke("boot")).config;
+    const button = (words) => `[...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.innerText).includes(${JSON.stringify(words)}))`;
+    await until("the welcome", () => main.js(`document.body.innerText.includes('A few short steps')`));
+    if (shots) await picture(main, "first-start.png");
+    await main.js(`document.querySelectorAll('.looks button')[2].click()`);
+    await until("the third character", async () => (await saved()).companion_look === "pip");
+    await main.js(`document.querySelector('[aria-label="Call you"]').focus()`);
+    await main.js(`document.querySelector('[aria-label="Call you"]').select?.()`);
+    await main.cdp("Input.insertText", { text: "Robin" });
+    await main.js(`document.activeElement.blur()`);
+    await until("the name", async () => (await saved()).owner_name === "Robin");
+    // Ctrl+Alt+F7 instead of F10. Windows itself says who has which keys.
+    const [ctrlAlt, f7, f10] = [3, 0x76, 0x79], free = (key) => native(`[W]::Free(${ctrlAlt}, ${key})`) === "True";
+    assert(!free(f10) && free(f7), "the keys were not as expected before the change");
+    const keys = async (mods, code, vk) => { await main.js(`${button("Talk to me")}.focus()`); await main.js(`${button("Talk to me")}.click()`); await main.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", modifiers: mods, key: code, code, windowsVirtualKeyCode: vk }); await main.cdp("Input.dispatchKeyEvent", { type: "keyUp", modifiers: mods, key: code, code, windowsVirtualKeyCode: vk }); };
+    await keys(3, "F7", f7);
+    await until("the new keys", async () => (await saved()).key_talk === "ctrl+alt+f7");
+    assert(free(f10) && !free(f7), "Windows still has the old keys");
+    // Keys that every program uses are refused, and the working ones stay.
+    await keys(2, "KeyC", 0x43);
+    await sleep(500);
+    assert.equal((await saved()).key_talk, "ctrl+alt+f7");
+    assert(!free(f7), "a refused change took the working keys away");
+    await main.js(`${button("I'm ready")}.click()`);
+    await until("the first steps to be over", async () => (await saved()).set_up === true);
+    await ask("remind me to stretch in 20 minutes");
+    await until("the list card", () => small.js(`document.querySelector('[data-testid=reminders]')?.innerText.toLowerCase().includes('stretch')`));
+    if (shots) await picture(small, "list-card.png");
+    assert.deepEqual(main.errors, []);
+    console.log("10 the first steps, other keys, keys that are refused, and the list card");
+  }
+
+  // 8. What each state costs, only when asked for: 8 for waiting and one drawing, 8h for the hands, 8p for what panels leave behind.
+  if (only?.some((p) => p.startsWith("8"))) {
     const cost = async (what, seconds = 5) => {
       const all = JSON.parse(spawnSync("powershell", ["-NoProfile", "-Command", `$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId; $ids = @(${app.pid}); do { $n = $ids.Count; $ids = @($ids + ($all | Where-Object { $ids -contains $_.ParentProcessId }).ProcessId | Select-Object -Unique) } while ($ids.Count -gt $n)
-        $a = Get-Process -Id $ids -EA SilentlyContinue; $c = ($a | Measure-Object -Sum { $_.TotalProcessorTime.TotalSeconds }).Sum; Start-Sleep ${seconds}; $b = Get-Process -Id $ids -EA SilentlyContinue; $d = ($b | Measure-Object -Sum { $_.TotalProcessorTime.TotalSeconds }).Sum
+        $a = Get-Process -Id $ids -EA SilentlyContinue; $c = ($a | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum; Start-Sleep ${seconds}; $b = Get-Process -Id $ids -EA SilentlyContinue; $d = ($b | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
         @{ n = $b.Count; private = [int](($b | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB); set = [int](($b | Measure-Object WorkingSet64 -Sum).Sum / 1MB); cpu = [math]::Round(($d - $c) / ${seconds} / [Environment]::ProcessorCount * 100, 2) } | ConvertTo-Json -Compress`], { encoding: "utf8" }).stdout);
       console.log(`${what.padEnd(34)} private ${String(all.private).padStart(5)} MB, working set ${String(all.set).padStart(5)} MB, processor ${all.cpu}%, ${all.n} processes`);
       return all;
@@ -252,18 +290,20 @@ try {
     const change = async (c) => { const config = await invoke("change_config", { change: c }); await small.js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'config', payload: ${JSON.stringify(config)} })`); };
     const gone = (part) => until(`${part} to close`, async () => !(await pages()).some((p) => p.url.includes(part)));
     await until("the command center", async () => (await pages()).some((p) => !p.url.includes("?")));
-    await cost("command center open");
+    if (part("8")) await cost("command center open");
     await (await page("", 5000)).js("window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })").catch(() => {});
-    await sleep(16000);
-    const idle = await cost("waiting as the bar", 8);
-    await change({ companion_look: "pip", companion_size: "small" }); await sleep(16000);
-    await cost("waiting, small", 8);
+    await sleep(9000);
+    const idle = await cost("waiting as the bar");
+    if (part("8")) {
+    await change({ companion_look: "pip", companion_size: "small" }); await sleep(6000);
+    await cost("waiting, small");
     await change({ companion_size: "full" });
     typed.answers.push(flow());
     await invoke("submit", { request: "explain binary search with a diagram please" });
     await page("?panel"); await sleep(5000);
     await cost("one drawing open");
-    await ask("close all panels"); await gone("?panel"); await sleep(3000);
+    }
+    if (part("8h")) {
     await invoke("hands_open", { mode: "air" });
     const stage = await page("?hands-air", 20000);
     const began = Date.now();
@@ -271,13 +311,27 @@ try {
     console.log(`the hand window was ready after ${((Date.now() - began) / 1000).toFixed(1)} s`);
     await sleep(2000);
     await cost("hands in the air");
-    await ask("turn off the camera"); await gone("?hands"); await sleep(9000);
-    const after = await cost("after closing everything");
+    await ask("turn off the camera"); await gone("?hands"); await sleep(8000);
+    await cost("after closing the hands");
+    await sleep(20000);
+    await cost("half a minute later");
+    }
+    if (part("8p")) {
+    const round = async (i) => { typed.answers.push(flow()); await ask(`explain binary search with a diagram, round ${i}`); await page("?panel"); await sleep(500); await ask("close all panels"); await gone("?panel"); };
+    // The first one also loads what every later one shares.
+    await round(0); await sleep(6000);
+    const after = await cost("after one panel");
     // Five panels opened and closed: whatever that leaves behind for good would add up over a day.
-    for (let i = 0; i < 5; i++) { typed.answers.push(flow()); await ask(`explain binary search with a diagram, round ${i}`); await page("?panel"); await sleep(500); await ask("close all panels"); await gone("?panel"); }
-    await sleep(8000);
+    for (let i = 1; i < 6; i++) await round(i);
+    await sleep(6000);
     const later = await cost("after five more panels");
+    // Something that leaks goes on growing. Something that is only kept ready does not.
+    for (let i = 6; i < 16; i++) await round(i);
+    await sleep(6000);
+    const end = await cost("after ten more");
+    console.log(`the last ten panels left ${end.private - later.private} MB`);
     console.log(`left behind by five panels: ${later.private - after.private} MB; more than before anything was opened: ${after.private - idle.private} MB`);
+    }
   }
   assert.deepEqual(small.errors, []);
   const memory = await invoke("snapshot");

@@ -196,7 +196,7 @@ export function Settings(p: SettingsProps) {
           <Heading n={1}>Who I am</Heading>
           {looks}
           <Heading n={2}>Something to think with</Heading>
-          <Row title={google || boot.can_think ? "Ready" : "Not ready"} about={thinks}><button className={link} onClick={() => go("AI")}>Change</button></Row>
+          <Row title={google || (boot.can_think && config.ai_enabled) ? "Ready" : "Not ready"} about={thinks}><button className={link} onClick={() => go("AI")}>Change</button></Row>
           {!hasKey && <Row title="A natural voice" about="Free with a Google Gemini key. Make one in Google AI Studio without adding billing, then paste it here."><KeyBox hasKey={hasKey} setKey={setKey} /></Row>}
           {hasKey && voiceRow}
           <Heading n={3}>What I may see</Heading>
@@ -269,7 +269,7 @@ export function Settings(p: SettingsProps) {
           <Row title="Git projects" about="Folders I may read Git status from. Add only projects you trust."><Folders label="Git projects" value={config.project_folders} save={(v) => save({ project_folders: v })} /><button className={`${link} mt-2`} onClick={p.chooseProjects}>Choose project folder</button></Row>
           <Row title="Files" about="Folders I may search by file name."><Folders label="Files" value={config.approved_folders} save={(v) => save({ approved_folders: v })} /></Row>
           <Heading>Accounts</Heading>
-          <p className="pb-2 text-muted">I can't connect to these yet. They need a safe sign-in, which comes after this PC is cleared.</p>
+          <p className="pb-2 text-muted">I can't connect to these yet. They need a safe sign-in, which isn't built yet.</p>
           {["Google Calendar", "Gmail", "Google Drive", "GitHub", "YouTube"].map((a) => <Row key={a} title={a}><span className="text-muted">Not available yet</span></Row>)}
         </>
       );

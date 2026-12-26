@@ -1,6 +1,12 @@
 # Progress and handover
 
-Last updated 2026-12-26. Nothing is committed yet: the repository was created with `git init` and has no commits.
+Last updated 2026-12-27.
+
+## V7
+
+JARVIS after three demo videos: floating panels, drawings, long jobs, five characters in three sizes, knowledge folders, hand control and live windows. All 45 things seen in the videos are in [VIDEO_FEATURE_MATRIX.md](VIDEO_FEATURE_MATRIX.md): 10 verified, 31 built and tested with a stand-in, 4 partly, none missing. **It is not finished**: see [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for what is unproven, [TEST_RESULTS.md](TEST_RESULTS.md) for what was run, and [NEXT_SESSION.md](NEXT_SESSION.md) for the next step.
+
+Everything below is about V6.
 
 ## V6 in short
 
@@ -64,9 +70,8 @@ IMPLEMENTED BUT UNVERIFIED: the real Google using it, the refusal to type in VS 
 ## Not started
 
 - Wake word. The usual ready-made models may not be used freely; needs a licence check first.
-- Dragging, right-clicking, and pressing things that have no name, such as in games and drawings.
 - Suggestions by itself, quiet hours, resource profiles.
-- Resuming a list of steps after a restart, pausing one, and workflows.
+- Workflows. Long jobs can be paused and are picked up after a restart since V7.
 - Notes, recurring reminders, calendar, editing memories, a more natural offline voice, choosing the microphone.
 - Reading a terminal or an editor's files beyond what is visible on screen.
 - Accounts (Gmail, Calendar, GitHub), overnight work, installer, signing.
@@ -117,4 +122,4 @@ With the AI awake, measured 2026-12-26 on battery:
 
 ## Next step
 
-Let the owner go through "Needs the owner" and fix what they find, the English transcript and live search first. Then try pressing and typing in the programs they use most, starting with Office and VS Code.
+See [NEXT_SESSION.md](NEXT_SESSION.md).

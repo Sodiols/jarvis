@@ -474,9 +474,12 @@ fn at_dashboard(handle: &AppHandle) -> bool {
 }
 
 fn main() {
-    tauri::Builder::default()
-        // A second launch brings the first window forward instead of opening the same database twice.
-        .plugin(tauri_plugin_single_instance::init(|handle, _, _| show(handle)))
+    let mut app = tauri::Builder::default();
+    // A second launch brings the first window forward instead of opening the same database twice. A test has its own.
+    if std::env::var_os("JARVIS_DATA_DIR").is_none() {
+        app = app.plugin(tauri_plugin_single_instance::init(|handle, _, _| show(handle)));
+    }
+    app
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())

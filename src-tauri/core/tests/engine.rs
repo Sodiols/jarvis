@@ -411,7 +411,7 @@ fn talks_and_picks_the_right_action() {
         ("you can forget what camera I use", "memory.forget"), ("did anything change in the bakery project?", "project.status"),
         ("give me an overview of my coding projects", "project.list"),
         ("I'm switching to codex, prepare a handover for bakery", "project.handover"),
-        ("who is the prime minister of Japan right now?", "web.research"), ("play a react tutorial for me on youtube", "web.search"),
+        ("who is the prime minister of Japan right now?", "web.research"), ("play a react tutorial for me on youtube", "web.play"),
         ("I don't understand this message on my screen", "screen.explain"), ("I can't see the export button, help me", "screen.point"),
         ("make a video of what I'm doing on the display", "record.start"), ("explain what recursion is", "chat"),
     ];

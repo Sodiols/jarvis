@@ -216,8 +216,9 @@ export function Companion() {
   const recorder = recording && (
     <span className="flex shrink-0 items-center gap-2 font-mono text-xs" data-testid="recording">
       <span className="rec-dot" data-paused={recording.paused} />{clock(recording.seconds)}
-      {small(recording.paused ? "Resume recording" : "Pause recording", recording.paused ? "M8 5l11 7-11 7Z" : "M8 5v14M16 5v14", () => void send(recording.paused ? "resume recording" : "pause recording"))}
-      {small("Stop recording", "M6 6h12v12H6Z", () => void send("stop recording"))}
+      {/* Next to the mouse clicks go through him, so there is nothing to press. */}
+      {mode !== "cursor" && small(recording.paused ? "Resume recording" : "Pause recording", recording.paused ? "M8 5l11 7-11 7Z" : "M8 5v14M16 5v14", () => void send(recording.paused ? "resume recording" : "pause recording"))}
+      {mode !== "cursor" && small("Stop recording", "M6 6h12v12H6Z", () => void send("stop recording"))}
     </span>
   );
   const talkButton = (
