@@ -1,9 +1,10 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { Companion } from "./Companion.tsx";
+import { Panel } from "./Panel.tsx";
 import "./index.css";
 
-// Both windows load this page. The small one over the desktop is marked in its address.
-const companion = location.search === "?companion";
-if (companion) document.documentElement.dataset.companion = "";
-createRoot(document.getElementById("root")!).render(companion ? <Companion /> : <App />);
+// Every window loads this page. Its address says which one it is.
+const which = location.search.slice(1);
+if (which === "companion" || which === "panel") document.documentElement.dataset[which] = "";
+createRoot(document.getElementById("root")!).render(which === "companion" ? <Companion /> : which === "panel" ? <Panel /> : <App />);

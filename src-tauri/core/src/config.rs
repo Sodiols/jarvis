@@ -72,6 +72,30 @@ pub struct Config {
     pub companion_place: String,
     /// Keep the companion on the desktop until it is hidden, instead of only while it has something to show.
     pub companion_stays: bool,
+    /// Which character he is: one of `LOOKS`.
+    pub companion_look: String,
+    /// "full", "small", or "cursor", which follows the mouse.
+    pub companion_size: String,
+    /// Let what is behind a floating panel shine through, blurred.
+    pub glass: bool,
+    /// "auto", "full" or "low": how much may move, and how finely.
+    pub performance: String,
+    /// The keys that work everywhere, such as "ctrl+alt+j".
+    pub key_open: String,
+    pub key_talk: String,
+    pub key_ask: String,
+    /// Stops everything at once.
+    pub key_stop: String,
+    /// Folders whose documents he has read, and may look things up in. He never changes them.
+    pub knowledge_folders: Vec<String>,
+    /// The camera and hand control. The camera is only on while the hand window is open.
+    pub hands_enabled: bool,
+    /// How far the pointer goes for a movement of the hand, in percent.
+    pub hands_speed: u32,
+    /// How close thumb and finger must be to count as a pinch, in percent of the usual.
+    pub hands_pinch: u32,
+    /// Whether the first steps have been gone through.
+    pub set_up: bool,
     /// Pictures per second in screen recordings.
     pub recording_frames: u32,
     pub record_microphone: bool,
@@ -127,6 +151,19 @@ impl Default for Config {
             screen_to_google: false,
             companion_place: "bottom".into(),
             companion_stays: true,
+            companion_look: "core".into(),
+            companion_size: "full".into(),
+            glass: true,
+            performance: "auto".into(),
+            key_open: "ctrl+alt+j".into(),
+            key_talk: "ctrl+alt+space".into(),
+            key_ask: "ctrl+alt+h".into(),
+            key_stop: "ctrl+alt+end".into(),
+            knowledge_folders: vec![],
+            hands_enabled: false,
+            hands_speed: 100,
+            hands_pinch: 100,
+            set_up: false,
             recording_frames: 20,
             record_microphone: false,
             record_sound: false,
@@ -143,6 +180,19 @@ impl Default for Config {
     }
 }
 
+/// The characters he can be. Each is drawn in `Character.tsx`.
+pub const LOOKS: &[&str] = &["core", "tide", "pip", "ember", "prism"];
+
+/// Whether a shortcut leaves ordinary typing and the usual shortcuts of other programs alone.
+fn usable_keys(keys: &str) -> bool {
+    let parts: Vec<&str> = keys.split('+').collect();
+    let Some((last, first)) = parts.split_last() else { return false };
+    let named = ["space", "end", "home", "insert", "pause", "pageup", "pagedown", "up", "down", "left", "right"].contains(last) || last.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)));
+    let letter = last.len() == 1 && last.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let held: std::collections::HashSet<&&str> = first.iter().collect();
+    held.len() == first.len() && first.iter().all(|k| ["ctrl", "alt", "shift"].contains(k)) && ((named && !first.is_empty()) || (letter && first.len() >= 2 && first != ["ctrl", "shift"]))
+}
+
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
         let name = self.owner_name.trim();
@@ -152,7 +202,7 @@ impl Config {
         if jiff::tz::TimeZone::get(&self.owner_timezone).is_err() {
             return Err(format!("\"{}\" is not a known timezone. Use a name like Asia/Dhaka.", self.owner_timezone));
         }
-        for folder in self.approved_folders.iter().chain(&self.project_folders) {
+        for folder in self.approved_folders.iter().chain(&self.project_folders).chain(&self.knowledge_folders) {
             let path = Path::new(folder);
             if !path.is_absolute() || path.components().any(|c| c.as_os_str() == "..") {
                 return Err(format!("\"{folder}\" is not a full folder path."));
@@ -167,6 +217,20 @@ impl Config {
         let place = self.companion_place.as_str();
         if !["bottom", "bottom_right", "top"].contains(&place) && !place.split_once(',').is_some_and(|(x, y)| x.parse::<i32>().is_ok() && y.parse::<i32>().is_ok()) {
             return Err("Choose one of the listed places.".into());
+        }
+        let one_of = |value: &str, all: &[&str]| all.contains(&value);
+        if !one_of(&self.companion_look, LOOKS) || !one_of(&self.companion_size, &["full", "small", "cursor"]) || !one_of(&self.performance, &["auto", "full", "low"]) {
+            return Err("Choose one of the listed looks.".into());
+        }
+        let keys = [&self.key_open, &self.key_talk, &self.key_ask, &self.key_stop];
+        if let Some(bad) = keys.iter().find(|k| !usable_keys(k)) {
+            return Err(format!("\"{bad}\" can't be used. Take Ctrl, Alt or Shift with one more key, at least two of them for a letter."));
+        }
+        if (1..keys.len()).any(|i| keys[..i].contains(&keys[i])) {
+            return Err("Each shortcut needs its own keys.".into());
+        }
+        if !(25..=300).contains(&self.hands_speed) || !(50..=180).contains(&self.hands_pinch) {
+            return Err("That hand setting is out of range.".into());
         }
         if !(5..=30).contains(&self.recording_frames) {
             return Err("Recordings can have 5 to 30 pictures per second.".into());
@@ -246,5 +310,23 @@ impl Config {
         fs::write(&temp, text)
             .and_then(|_| fs::rename(&temp, path))
             .map_err(|e| format!("Settings could not be saved: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_stay_out_of_the_way_of_typing() {
+        for good in ["ctrl+alt+j", "ctrl+alt+space", "alt+f8", "ctrl+alt+shift+k", "ctrl+alt+end"] {
+            assert!(usable_keys(good), "{good}");
+        }
+        for bad in ["", "j", "ctrl+c", "ctrl+shift+t", "shift+a", "space", "ctrl+ctrl+j", "win+r", "ctrl+alt+", "ctrl+alt+delete", "alt+f99", "Ctrl+Alt+J"] {
+            assert!(!usable_keys(bad), "{bad}");
+        }
+        assert!(Config::default().validate().is_ok());
+        assert!(Config { key_ask: "ctrl+alt+j".into(), ..Config::default() }.validate().is_err());
+        assert!(Config { companion_look: "../x".into(), ..Config::default() }.validate().is_err());
     }
 }

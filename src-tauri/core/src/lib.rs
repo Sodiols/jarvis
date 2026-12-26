@@ -9,6 +9,7 @@ pub mod google;
 pub mod job;
 pub mod live;
 pub mod marks;
+pub mod mirror;
 pub mod projects;
 pub mod record;
 pub mod resources;

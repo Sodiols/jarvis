@@ -572,8 +572,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "panel",
         description: "Hide JARVIS, or change the written answer",
-        example: "hide JARVIS",
-        input: "do: hide, close, keep, bigger, smaller or copy",
+        example: "put it on the left",
+        input: "do: hide, close, close all, keep, unpin, bigger, smaller, full screen, left, right, top, bottom, middle, collapse, expand, tile, return, copy or again",
         output: "Confirmation",
         risk: Risk::ReadOnly,
         side_effects: "Changes only JARVIS's own panel. Copy replaces the clipboard",
@@ -581,6 +581,19 @@ pub static TOOLS: &[Tool] = &[
         cancellation: "Not needed",
         verification: "For hiding, checks that the window is gone",
         rollback: "Ctrl+Alt+H",
+    },
+    Tool {
+        name: "view.open",
+        description: "Float a live web page, a live view of another window, or a picture in its own panel",
+        example: "float this window",
+        input: "kind: web, window or picture, and which one",
+        output: "What is floating",
+        risk: Risk::LowRisk,
+        side_effects: "Opens a panel. A web page loads from the internet, in JARVIS's own browser without your sign-ins",
+        timeout_seconds: 20,
+        cancellation: "Not needed",
+        verification: "Looks for the panel among the open windows",
+        rollback: "close it",
     },
     Tool {
         name: "job.run",
@@ -1022,21 +1035,19 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         "panel" => {
             let act = text(args, "do")?;
             let said = match act {
-                "hide" if cx.desk.recorder.state().is_some() => "I'll keep the recording sign up until you stop recording.",
-                "hide" => "Hidden. Ctrl+Alt+H brings me back.",
-                "close" => "Closed.",
+                "hide" if cx.desk.recorder.state().is_some() => "I'll keep the recording sign up until you stop recording.".to_string(),
+                "hide" => format!("Hidden. {} brings me back.", spoken_keys(&cx.config.key_ask)),
                 "keep" => {
                     cx.desk.marks.keep();
-                    "I'll keep it there."
+                    "I'll keep it there.".into()
                 }
-                "bigger" => "Bigger.",
-                "smaller" => "Smaller.",
-                "copy" => "Copied.",
-                _ => return Err(Fail::Error("My panel can't do that.".into(), "Try: hide, close, keep, bigger, smaller or copy.".into())),
+                _ => PANEL_ACTS.iter().find(|(name, _)| *name == act).map(|(_, said)| said.to_string())
+                    .ok_or_else(|| Fail::Error("My panel can't do that.".into(), "Try: close, keep, bigger, smaller, full screen, left, right, or close all.".into()))?,
             };
             (cx.panel)(act);
             Ok(Output::new(said, Value::Null))
         }
+        "view.open" => open_view(args, cx),
         "job.run" => crate::job::run(args, cx),
         "job.control" => {
             let what = text(args, "do")?;
@@ -1331,6 +1342,16 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<St
         "input.select" => Ok("The program reports those words as selected.".into()),
         "answer.show" => Ok("Written by Google Gemini. It can be wrong.".into()),
         "panel" => Ok("Passed to JARVIS's own panel.".into()),
+        "view.open" => {
+            let title = format!("JARVIS panel: {}", out.data["title"].as_str().unwrap_or(""));
+            if desktop::own_windows().is_empty() {
+                return Ok("Asked for. JARVIS is running without windows, so there is nothing to look for.".into());
+            }
+            match desktop::wait_for(cx.token, Duration::from_secs(10), || desktop::own_windows().contains(&title).then_some(()))? {
+                None => failed("The panel did not appear.".into()),
+                Some(()) => Ok("Its panel is on the screen.".into()),
+            }
+        }
         "job.run" => Ok(match out.data["steps"].as_array() {
             Some(all) => format!("{} of {} steps were checked by looking. {} actions.", all.iter().filter(|s| s["seen"] != "").count(), all.len(), out.data["used"]),
             None => "Google ended the job without a plan, so nothing was checked.".into(),
@@ -1570,6 +1591,47 @@ pub(crate) fn working_window(args: &Value) -> Result<desktop::Window, Fail> {
     }
 }
 
+/// What can be done to a panel by asking, besides hiding and keeping, and what he says about it.
+pub const PANEL_ACTS: &[(&str, &str)] = &[
+    ("close", "Closed."), ("close all", "All closed."), ("bigger", "Bigger."), ("smaller", "Smaller."), ("copy", "Copied."), ("full screen", "Full screen. Say \"smaller\" to go back."),
+    ("left", "It's on the left."), ("right", "It's on the right."), ("top", "It's at the top."), ("bottom", "It's at the bottom."), ("middle", "It's in the middle."),
+    ("unpin", "It will go when it's no longer needed."), ("collapse", "Folded up."), ("expand", "Open again."), ("tile", "Side by side."), ("return", "Back in its own window."), ("back", "Back."), ("forward", "Forward."), ("again", "Here it is again."),
+];
+
+/// "ctrl+alt+h" as people write it: "Ctrl+Alt+H".
+pub fn spoken_keys(keys: &str) -> String {
+    keys.split('+').map(|k| { let mut c = k.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) }).collect::<Vec<_>>().join("+")
+}
+
+/// Puts something live into a floating panel: a web page, another program's window, or a picture.
+fn open_view(args: &Value, cx: &Context) -> Result<Output, Fail> {
+    let what = args["what"].as_str().unwrap_or("").trim();
+    let lower = what.to_lowercase();
+    let (content, name) = match text(args, "kind")? {
+        "web" => {
+            let url = web::site(what).ok_or_else(|| Fail::Error(format!("I don't know a website called {what}."), "Say its address, such as react.dev.".into()))?;
+            let host = url.split('/').nth(2).unwrap_or("").trim_start_matches("www.").to_string();
+            (json!({ "kind": "web", "url": url, "title": host }), host)
+        }
+        "window" => {
+            let window = if ["", "this", "it", "this window", "that window", "the window", "what i'm looking at"].contains(&lower.as_str()) { desktop::active() } else {
+                desktop::windows_of(&app(what, cx)?).into_iter().next()
+            }.ok_or_else(|| Fail::Error("There is no open window to show.".into(), "Open it first, then ask again.".into()))?;
+            let name = screen::program_name(&window);
+            (json!({ "kind": "window", "handle": window.handle, "title": name }), name)
+        }
+        "picture" => {
+            let kind = if lower.contains("screenshot") { "screenshot" } else { "picture" };
+            let path = latest_file(&json!({ "kind": kind, "place": "" }), cx)?;
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            (json!({ "kind": "picture", "path": path, "title": name }), name)
+        }
+        _ => return Err(Fail::Error("I can float a web page, a window or a picture.".into(), "Say which.".into())),
+    };
+    (cx.panel)(&format!("open:{content}"));
+    Ok(Output::new(format!("{name} is floating in front of you."), content))
+}
+
 /// Whether the owner said these very words, so that an AI passing them on is doing what it was told.
 fn named(what: &str, request: &str) -> bool {
     let flat = |t: &str| format!(" {} ", t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
@@ -1746,6 +1808,13 @@ fn folder(place: &str, cx: &Context) -> Result<PathBuf, Fail> {
 }
 
 fn newest(args: &Value, cx: &Context) -> Result<Output, Fail> {
+    let path = latest_file(args, cx)?;
+    desktop::show_path(&path).map_err(|e| Fail::Error(e, format!("The file is {}.", path.display())))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    Ok(Output::new(format!("Opened {name}."), json!({ "path": path })))
+}
+
+fn latest_file(args: &Value, cx: &Context) -> Result<PathBuf, Fail> {
     let kind = text(args, "kind")?.to_lowercase();
     let (ends, usual): (&[&str], &[&str]) = match kind.as_str() {
         "pdf" => (&["pdf"], &["downloads", "documents", "desktop"]),
@@ -1772,12 +1841,7 @@ fn newest(args: &Value, cx: &Context) -> Result<Output, Fail> {
             }
         }
     }
-    let Some((_, path)) = best else {
-        return Err(Fail::Error(format!("I found no {kind} there."), "Tell me the folder, or search by name with \"find\".".into()));
-    };
-    desktop::show_path(&path).map_err(|e| Fail::Error(e, format!("The file is {}.", path.display())))?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-    Ok(Output::new(format!("Opened {name}."), json!({ "path": path })))
+    best.map(|(_, path)| path).ok_or_else(|| Fail::Error(format!("I found no {kind} there."), "Tell me the folder, or search by name with \"find\".".into()))
 }
 
 fn start_recording(args: &Value, cx: &Context) -> Result<Output, Fail> {

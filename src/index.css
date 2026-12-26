@@ -203,3 +203,58 @@ html[data-companion] .sheet-body { max-height: 27rem; }
 .drawing figcaption button:disabled { opacity: 0.3; }
 [data-motion="off"] .drawing * { animation: none !important; }
 .sources { margin-top: 0.9rem; padding-top: 0.6rem; border-top: 1px solid var(--color-line); font-size: 0.9em; }
+
+/* ---- Floating panels ---- */
+html[data-panel], html[data-panel] body { background: transparent; }
+.p-root { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; border-radius: 12px; background: #050d19f7; box-shadow: inset 0 0 0 1px #ffffff14, inset 0 1px 0 #ffffff2e; transform-origin: 50% 0; animation: p-open 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* Over blurred glass only a thin tint is needed. Windows does the blurring. */
+html[data-glass="true"] .p-root { background: linear-gradient(170deg, #14355a5c, #050d1980 45%); border-radius: 0; }
+html[data-glass="true"][data-power="low"] .p-root { background: #050d19f2; }
+.p-root[data-leaving="true"] { opacity: 0; transform: scale(0.96) translateY(-6px); transition: opacity 0.16s, transform 0.16s; }
+@keyframes p-open { from { opacity: 0; transform: scale(0.95) translateY(8px); } }
+.p-head { display: flex; align-items: center; gap: 0.4rem; height: 2.4rem; padding: 0 0.4rem 0 1rem; font-weight: 600; cursor: grab; }
+.p-head:active { cursor: grabbing; }
+/* The tools show up when they are wanted, so an explanation is only the explanation. */
+.p-tools { display: flex; opacity: 0; transition: opacity 0.18s; }
+.p-root:hover .p-tools, .p-root:focus-within .p-tools { opacity: 1; }
+.p-tools .pill-button { width: 1.8rem; height: 1.8rem; }
+.p-tools .pill-button svg { width: 1rem; height: 1rem; }
+.p-body { padding: 0.1rem 1.15rem 1.1rem; }
+.p-root[data-kind="answer"] { overflow-y: auto; }
+.p-root[data-kind="answer"] .p-head { position: sticky; top: 0; z-index: 2; background: inherit; }
+.p-live { flex: 1; min-height: 0; margin: 0 8px 8px; }
+.p-live img { width: 100%; height: 100%; object-fit: contain; }
+.p-edge { position: fixed; z-index: 5; }
+.p-n, .p-s { left: 10px; right: 10px; height: 5px; cursor: ns-resize; } .p-n { top: 0; } .p-s { bottom: 0; }
+.p-e, .p-w { top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; } .p-e { right: 0; } .p-w { left: 0; }
+.p-ne, .p-nw, .p-se, .p-sw { width: 12px; height: 12px; } .p-ne { top: 0; right: 0; cursor: nesw-resize; } .p-sw { bottom: 0; left: 0; cursor: nesw-resize; } .p-nw { top: 0; left: 0; cursor: nwse-resize; } .p-se { right: 0; bottom: 0; cursor: nwse-resize; }
+[data-motion="off"] .p-root, [data-motion="reduced"] .p-root { animation: none; transition: none; }
+.character { display: block; flex-shrink: 0; }
+
+/* ---- A long job, and the list ---- */
+.job { width: var(--wide); display: grid; gap: 0.5rem; padding: 0.75rem 1rem; border: 1.5px solid var(--color-edge); border-radius: 10px; background: #050d19; }
+.job header, .job footer { display: flex; align-items: center; gap: 0.6rem; }
+.job header { font-weight: 600; }
+.job header span { font-weight: 400; font-variant-numeric: tabular-nums; }
+.job-bar { height: 3px; border-radius: 2px; background: var(--color-line); overflow: hidden; }
+.job-bar i { display: block; height: 100%; border-radius: 2px; background: var(--color-accent); transition: width 0.5s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.job ol { display: grid; gap: 0.2rem; max-height: 13rem; overflow-y: auto; }
+.job li { display: flex; align-items: center; gap: 0.6rem; color: var(--color-muted); }
+.job li svg { width: 1rem; height: 1rem; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.job li[data-state="done"] svg { color: var(--color-ok); }
+.job li[data-state="now"] { color: var(--color-ink); }
+.job li[data-state="now"] svg { color: var(--color-accent); fill: var(--color-accent); }
+.job[data-paused="true"] .job-bar i { background: var(--color-warn); }
+.job footer button { padding: 0.15rem 0.7rem; }
+
+/* ---- Small, and at the mouse ---- */
+.companion.mini { --wide: 23rem; align-items: flex-start; padding: 6px; }
+.mini-row { display: flex; align-items: center; gap: 0.4rem; }
+.mini-self { flex-shrink: 0; }
+.mini-self canvas { pointer-events: none; }
+.bubble { position: relative; max-width: 19rem; min-width: 3rem; padding: 0.5rem 0.85rem; border: 1px solid #2a4a6b; border-radius: 14px 14px 14px 4px; background: #06101ff5; animation: p-open 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.bubble input { width: 15rem; }
+.bubble-state { font-size: 12px; color: var(--color-accent); }
+.mini[data-mode="cursor"] .bubble { max-width: 15rem; padding: 0.3rem 0.65rem; font-size: 13px; }
+.mini-tools { display: flex; align-items: center; gap: 0.15rem; padding: 0.2rem 0.4rem; border: 1px solid var(--color-edge); border-radius: 2rem; background: #06101ff5; }
+.mini-tools .talk { width: 2.1rem; height: 2.1rem; border-width: 1.5px; }

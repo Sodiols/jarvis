@@ -328,6 +328,16 @@ impl Engine {
         Ok(())
     }
 
+    /// The emergency key: everything stops at once, without pausing JARVIS.
+    pub fn halt(&self) {
+        let _ = self.stop_work();
+        self.desk.marks.clear();
+        *lock(&self.desk.shown) = None;
+        self.desk.recorder.stop();
+        (self.listener)(Event::Panel("quiet"));
+        (self.listener)(Event::Recording(None));
+    }
+
     /// For leaving: ends running work and finishes a recording's file.
     pub fn wind_down(&self) {
         let _ = self.stop_work();

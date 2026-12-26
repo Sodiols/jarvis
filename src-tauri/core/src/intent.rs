@@ -251,11 +251,29 @@ fn on_screen(text: &str) -> Option<Intent> {
         "keep that visible" | "keep that on screen" | "keep the explanation on screen" | "keep it on screen" | "keep this on screen" | "pin that" | "pin it" | "keep that" => return intent("panel", json!({ "do": "keep" })),
         "hide jarvis" | "hide yourself" | "hide" | "go away" | "hide the assistant" => return intent("panel", json!({ "do": "hide" })),
         "close the explanation" | "close that" | "close the answer" | "close it" | "close the panel" => return intent("panel", json!({ "do": "close" })),
+        "close everything" | "close all panels" | "close all of them" | "clear the panels" | "wipe the screen" => return intent("panel", json!({ "do": "close all" })),
+        "full screen" | "make it full screen" | "fullscreen" | "present it" | "presentation mode" => return intent("panel", json!({ "do": "full screen" })),
+        "unpin it" | "unpin that" | "unpin" => return intent("panel", json!({ "do": "unpin" })),
+        "put it on the left" | "move it to the left" | "move that to the left" | "move this to the left" => return intent("panel", json!({ "do": "left" })),
+        "put it on the right" | "move it to the right" | "move that to the right" | "move this to the right" => return intent("panel", json!({ "do": "right" })),
+        "put it in the middle" | "move it to the middle" | "center it" => return intent("panel", json!({ "do": "middle" })),
+        "move it to the top" | "put it at the top" => return intent("panel", json!({ "do": "top" })),
+        "move it to the bottom" | "put it at the bottom" => return intent("panel", json!({ "do": "bottom" })),
+        "collapse it" | "fold it up" | "collapse the panel" => return intent("panel", json!({ "do": "collapse" })),
+        "expand it" | "unfold it" | "expand the panel" => return intent("panel", json!({ "do": "expand" })),
+        "tile the panels" | "arrange the panels" | "put them side by side" => return intent("panel", json!({ "do": "tile" })),
+        "show that again" | "open that again" | "bring that back" | "show it again" | "bring it back" | "show the explanation again" => return intent("panel", json!({ "do": "again" })),
+        "float this window" | "float this" | "float the window" | "show this window in a panel" => return intent("view.open", json!({ "kind": "window", "what": "this window" })),
         "make it bigger" | "make that bigger" | "bigger" | "enlarge it" => return intent("panel", json!({ "do": "bigger" })),
         "make it smaller" | "make that smaller" | "smaller" => return intent("panel", json!({ "do": "smaller" })),
         "copy that code" | "copy the code" | "copy that" | "copy it" | "copy the answer" => return intent("panel", json!({ "do": "copy" })),
         "point to the error" | "show me the error" | "where is the error" | "where's the error" => return intent("screen.point", json!({ "what": "error" })),
         _ => {}
+    }
+    if let Some(what) = after(text, &["float"]).or_else(|| after(text, &["open", "show me", "show", "put"]).and_then(|r| [" in a panel", " in a floating panel", " in a floating window"].iter().find_map(|t| r.strip_suffix(t)))).filter(|w| !w.is_empty() && w.split(' ').count() <= 5) {
+        let lower = what.to_lowercase();
+        let kind = if lower.contains("screenshot") || lower.contains("picture") { "picture" } else if lower.contains('.') || (crate::web::site(what).is_some() && !lower.contains("chrome")) { "web" } else { "window" };
+        return intent("view.open", json!({ "kind": kind, "what": what.trim_start_matches("the ").trim_start_matches("my ") }));
     }
     if let Some(goal) = after(text, &["do this in the background:", "do this in the background", "in the background,", "start a job to", "start a job:", "run a job to"]).filter(|g| g.split(' ').count() > 2) {
         return intent("job.run", json!({ "goal": goal }));

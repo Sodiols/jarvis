@@ -479,6 +479,7 @@ pub fn plan(name: &str, args: &Value, request: &str, now: &ZonedDateTime) -> Res
         "select_text" => intent("input.select", json!({ "text": need("text")? })),
         "press_key" => intent("input.key", json!({ "key": need("key")?.to_lowercase() })),
         "write_on_screen" => intent("answer.show", json!({ "text": need("text")? })),
+        "float" => intent("view.open", json!({ "kind": need("kind")?, "what": text("what").unwrap_or("") })),
         "start_job" => intent("job.run", json!({ "goal": need("goal")? })),
         "job_control" => intent("job.control", json!({ "do": need("action")? })),
         "panel" => intent("panel", json!({ "do": need("action")? })),

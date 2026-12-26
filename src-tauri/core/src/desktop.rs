@@ -262,6 +262,25 @@ pub fn windows() -> Vec<Window> {
     handles.into_iter().filter_map(describe).collect()
 }
 
+/// The titles of JARVIS's own windows.
+pub fn own_windows() -> Vec<String> {
+    unsafe extern "system" fn add(h: HWND, list: LPARAM) -> BOOL {
+        let (mut pid, mut text) = (0, [0u16; 256]);
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == std::process::id() && IsWindowVisible(h).as_bool() {
+            let n = GetWindowTextW(h, &mut text) as usize;
+            (*(list.0 as *mut Vec<String>)).push(String::from_utf16_lossy(&text[..n]));
+        }
+        true.into()
+    }
+    let mut titles: Vec<String> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&raw mut titles as isize));
+    }
+    titles.retain(|t| !t.is_empty());
+    titles
+}
+
 fn describe(h: HWND) -> Option<Window> {
     unsafe {
         if !IsWindowVisible(h).as_bool() || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {

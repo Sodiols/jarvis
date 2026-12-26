@@ -2,9 +2,13 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Boot, type Config, type Recording, type Todo } from "./api.ts";
 import { Approval, button } from "./Approval.tsx";
+import { Character } from "./Character.tsx";
 import { look } from "./Core.tsx";
 import { Icon } from "./Hud.tsx";
-import { Link, Markdown } from "./Markdown.tsx";
+import { JobCard } from "./JobCard.tsx";
+import { drawingIn, Link, Markdown } from "./Markdown.tsx";
+import { copyable } from "./Panel.tsx";
+import { applyLook } from "./power.ts";
 import { hush } from "./speech.ts";
 import { coreState, isActive, isWritten, mergeTask, settledTodo, type Task } from "./state.ts";
 import { useVoice } from "./voice.ts";
@@ -27,6 +31,8 @@ export function Companion() {
   const [kept, setKept] = useState(false);
   const [closed, setClosed] = useState(0);
   const [over, setOver] = useState(false);
+  /** The program he is working in right now, for a moment. */
+  const [place, setPlace] = useState("");
   const [now, setNow] = useState(Date.now);
   const [born] = useState(Date.now);
   const box = useRef<HTMLDivElement>(null);
@@ -36,13 +42,27 @@ export function Companion() {
 
   const accepted = useCallback((task: Task) => setTasks((list) => mergeTask(list, task)), []);
   const voice = useVoice({ config, tasks, canHear: boot?.can_hear ?? false, hasKey, problem: setProblem, accepted });
-  const { talk, say, send, quiet, attempt, retryGoogle } = voice;
+  const { talk, say, send, tell, quiet, attempt, retryGoogle } = voice;
+  const mode = config?.companion_size ?? "full";
 
   // The newest thing worth reading that was asked for since this window opened.
   const answer = tasks.find((t) => t.created_at >= born && t.id > closed && (t.origin === "owner" || (t.origin === "live" && t.tool !== "chat")) && isWritten(t) && (t.result || t.progress || (t.status === "FAILED" && t.error)));
-  const show = answer && config?.answer_mode !== "speak" ? answer : undefined;
+  const readable = answer && config?.answer_mode !== "speak" ? answer : undefined;
+  // Drawings get a panel of their own, and so does everything to read when he is too small to hold it.
+  const floats = !!readable && (mode !== "full" || !!drawingIn(readable.result ?? readable.progress ?? ""));
+  const opened = useRef(0);
+  useEffect(() => {
+    if (!readable || !floats || opened.current === readable.id) return;
+    opened.current = readable.id;
+    const text = readable.result ?? readable.progress ?? "", title = text.match(/^\s*title:\s*(.+)$/m)?.[1] ?? text.match(/^#{1,3}\s+(.+)$/m)?.[1];
+    void api.openPanel(readable.id, title ?? (readable.origin === "live" ? "Explained" : readable.request));
+  }, [readable, floats]);
+  const show = floats ? undefined : readable;
   const words = show ? show.result ?? show.progress ?? `${show.error} ${show.recovery ?? ""}` : "";
 
+  const ask = useRef(tell);
+  ask.current = tell;
+  useEffect(() => { if (!place) return; const timer = setTimeout(() => setPlace(""), 2600); return () => clearTimeout(timer); }, [place]);
   const panel = useRef((_: string) => {});
   panel.current = (what) => {
     if (what === "hide") { hush(); setTyping(false); setKept(false); setClosed(tasks[0]?.id ?? 0); hidden.current = !recording; if (!recording) void api.companionShow(false); }
@@ -51,9 +71,7 @@ export function Companion() {
     if (what === "bigger") setSize((s) => (s === "smaller" ? "normal" : "bigger"));
     if (what === "smaller") setSize((s) => (s === "bigger" ? "normal" : "smaller"));
     if (what === "copy") {
-      // "Copy that code" means the code when there is some.
-      const code = words.match(/```[^\n]*\n([\s\S]*?)```/)?.[1];
-      void navigator.clipboard.writeText(code ?? words).catch(() => setProblem("Windows would not let me copy. Press Copy instead."));
+      void navigator.clipboard.writeText(copyable(words)).catch(() => setProblem("Windows would not let me copy. Press Copy instead."));
     }
     if (what === "quiet") quiet();
   };
@@ -73,6 +91,8 @@ export function Companion() {
       listen<boolean>("companion", ({ payload }) => { setTyping(payload); if (payload) setTimeout(() => { input.current?.focus(); input.current?.select(); }, 60); }),
       listen<string>("problem", ({ payload }) => setProblem(payload)),
       listen("hush", () => hush()),
+      listen<string>("ask", ({ payload }) => void ask.current(payload)),
+      listen<string>("at", ({ payload }) => { if (payload) setPlace(payload); }),
     ];
     Promise.all(off).then(api.boot).then(
       (b) => { setBoot(b); setHasKey(b.has_google_key); setConfig(b.config); setRecording(b.recording); },
@@ -83,7 +103,7 @@ export function Companion() {
     return () => { off.forEach((p) => void p.then((stop) => stop())); window.removeEventListener("keydown", keys); };
   }, [quiet, retryGoogle, say, talk]);
 
-  useEffect(() => { if (config) document.documentElement.dataset.motion = config.animation; }, [config]);
+  useEffect(() => { if (config) applyLook(config); }, [config]);
 
   // At the start, and when the owner switches it on.
   useEffect(() => { if (config?.companion_stays) void api.companionShow(true); }, [config?.companion_stays]);
@@ -118,6 +138,7 @@ export function Companion() {
   const paused = config?.automation_paused ?? false;
   const waiting = tasks.filter((t) => t.status === "AWAITING_APPROVAL");
   const active = tasks.filter(isActive);
+  const job = active.find((t) => t.tool === "job.run");
   const state = coreState(tasks, paused, voice.sending, now, voice.speaking, voice.mic, !!recording);
   const lastDone = Math.max(0, ...tasks.map((t) => t.completed_at ?? 0));
   const busy = active.length > 0 || voice.mic !== "off" || voice.speaking || voice.sending;
@@ -130,6 +151,10 @@ export function Companion() {
     const leave = rest ? setTimeout(() => void api.companionShow(false), LINGER_MS) : undefined;
     return () => { clearTimeout(settle); clearTimeout(leave); };
   }, [rest, lastDone]);
+
+  // Next to the mouse he can't be clicked, except while something waits for a click.
+  const clickable = mode !== "cursor" || typing || waiting.length > 0 || due.length > 0 || !!problem;
+  useEffect(() => { if (boot) void api.companionHold(clickable && mode === "cursor"); }, [boot, clickable, mode]);
 
   // Something needs the owner: come up even if they had hidden him.
   const needs = waiting.length > 0 || due.length > 0;
@@ -144,7 +169,7 @@ export function Companion() {
   if (!boot || !config) return <div ref={box} className="companion"><div className="pill">{problem ?? "Starting"}</div></div>;
 
   const recent = tasks.find((t) => t.created_at >= born && t.origin === "owner" && t.completed_at && now - t.completed_at < LINGER_MS + 1000 && !isWritten(t));
-  const step = active.find((t) => t.origin !== "owner") ?? active[0];
+  const step = active.find((t) => t.origin !== "owner" && t !== job) ?? active.find((t) => t !== job) ?? active[0];
   const line = voice.mic === "live" && (voice.captions.jarvis || voice.captions.owner) ? voice.captions.jarvis || voice.captions.owner
     : step ? (step.origin === "owner" && isWritten(step) ? step.request : step.progress ?? step.request)
     : recent ? recent.result ?? recent.error ?? "" : "";
@@ -156,6 +181,85 @@ export function Companion() {
       <svg viewBox="0 0 24 24" fill={on ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg>
     </button>
   );
+
+  const added = tasks.filter((t) => t.tool === "todo.add" && t.status === "COMPLETED" && t.created_at >= born && t.completed_at && now - t.completed_at < LINGER_MS + 1000);
+  const cards = (
+    <>
+      {(waiting.length > 0 || due.length > 0 || problem) && (
+        <div className="sheet space-y-2 p-2">
+          {waiting.map((t) => <Approval key={t.id} task={t} tools={boot.tools} attempt={attempt} />)}
+          {due.map((t) => (
+            <div key={t.id} role="alert" className="flex items-center justify-between gap-4 rounded border border-accent p-3" data-testid="due">
+              <p className="min-w-0 break-words"><span className="text-muted">Reminder:</span> {t.text}</p>
+              <div className="flex shrink-0 gap-2">
+                <button className={button} onClick={() => setDue((l) => l.filter((x) => x.id !== t.id))}>Dismiss</button>
+                <button className={button} disabled={paused} onClick={() => void send(`done ${t.id}`).then((ok) => { if (ok) setDue((l) => l.filter((x) => x.id !== t.id)); })}>Done</button>
+              </div>
+            </div>
+          ))}
+          {problem && <div role="alert" className="flex items-start justify-between gap-3 p-2 text-warn"><p className="selectable">{problem}</p><button className="shrink-0 underline" onClick={() => setProblem(null)}>Dismiss</button></div>}
+        </div>
+      )}
+      {job && mode !== "cursor" && <JobCard task={job} send={send} cancel={() => attempt(() => api.cancel(job.id))} />}
+      {added.length > 0 && <Reminders version={added[0]!.id} zone={config.owner_timezone} />}
+    </>
+  );
+  const typed = (
+    <form className="min-w-0 flex-1" onSubmit={(e) => { e.preventDefault(); const request = text; if (!request.trim() || voice.sending) return; setText(""); hidden.current = false; void send(request).then((ok) => { if (ok) { setTyping(false); if (!hidden.current) void api.companionShow(true); } else setText((typed) => typed || request); }); }}>
+      <input ref={input} aria-label="Ask JARVIS" value={text} maxLength={2000} disabled={paused} onChange={(e) => { hush(); setText(e.target.value); }}
+        placeholder={paused ? "Paused" : "Ask or tell me anything"} className="selectable w-full bg-transparent py-1 outline-none placeholder:text-muted" />
+    </form>
+  );
+  const recorder = recording && (
+    <span className="flex shrink-0 items-center gap-2 font-mono text-xs" data-testid="recording">
+      <span className="rec-dot" data-paused={recording.paused} />{clock(recording.seconds)}
+      {small(recording.paused ? "Resume recording" : "Pause recording", recording.paused ? "M8 5l11 7-11 7Z" : "M8 5v14M16 5v14", () => void send(recording.paused ? "resume recording" : "pause recording"))}
+      {small("Stop recording", "M6 6h12v12H6Z", () => void send("stop recording"))}
+    </span>
+  );
+  const talkButton = (
+    <button type="button" className="talk" aria-label={voice.google || voice.mic === "live" ? (pressed ? "End conversation" : "Start talking") : "Hold to talk"} aria-pressed={pressed} disabled={paused || (!boot.can_hear && !voice.google)}
+      title={voice.google ? "Press once and talk, press again to end" : "Hold, speak, let go"}
+      onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); talk.current(true); }} onPointerUp={() => talk.current(false)} onPointerCancel={() => talk.current(false)}>
+      <Icon name="Talk" />
+    </button>
+  );
+  const character = (size: number) => <Character look={config.companion_look} size={size} state={state} level={voice.speaking && !voice.level ? 0.35 : voice.level} />;
+  const label = place ? `Working in ${place}` : look[state].label;
+
+  if (mode !== "full") {
+    // A bubble beside him instead of a bar: what he says, hears or does, and nothing when there is nothing.
+    const said = voice.speaking && voice.spoken ? voice.spoken.slice(-150).replace(/^\S*\s/, voice.spoken.length > 150 ? "\u2026" : "$&") : line;
+    const talks = typing || !!said || !!place || (busy && state !== "READY");
+    return (
+      <div ref={box} className="companion mini" data-mode={mode} data-size={size} data-busy={busy} data-rec={!!recording} data-testid="companion" onMouseEnter={() => setOver(true)} onMouseLeave={() => setOver(false)}>
+        {cards}
+        <div className="mini-row" data-tauri-drag-region={mode === "small" || undefined}>
+          <div className="mini-self" data-tauri-drag-region={mode === "small" || undefined}>
+            {character(mode === "small" ? 92 : 40)}
+          </div>
+          {(talks || recording) && (
+            <div className="bubble" role="status">
+              {typing ? typed : <>
+                <p className="bubble-state" data-testid="companion-label">{label}{voice.mic === "live" && mode === "small" && <span className="text-warn"> Voice goes to Google</span>}</p>
+                {said && <p className="line-clamp-4" data-testid="companion-line">{said}</p>}
+              </>}
+              {recorder}
+            </div>
+          )}
+        </div>
+        {mode === "small" && over && (
+          <div className="mini-tools">
+            {talkButton}
+            {busy && small("Stop", "M7 7h10v10H7Z", () => { quiet(); active.filter((t) => !t.tool?.startsWith("record.")).forEach((t) => void api.cancel(t.id).catch(() => {})); })}
+            {!typing && small("Type", "M3 6h18v12H3ZM7 10h.01M11 10h.01M15 10h.01M8 14h8", () => { setTyping(true); void api.companionShow(true, true).then(() => input.current?.focus()); })}
+            {small("Command center", "M4 5h7v6H4ZM13 5h7v14h-7ZM4 13h7v6H4Z", () => void api.openDashboard())}
+            {small("Hide", "M5 9l7 7 7-7", () => panel.current("hide"))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div ref={box} className="companion" data-size={size} data-place={config.companion_place === "top" ? "top" : "bottom"} data-busy={busy} data-rec={!!recording} data-testid="companion"
@@ -177,47 +281,18 @@ export function Companion() {
           </div>
         </section>
       )}
-      {(waiting.length > 0 || due.length > 0 || problem) && (
-        <div className="sheet space-y-2 p-2">
-          {waiting.map((t) => <Approval key={t.id} task={t} tools={boot.tools} attempt={attempt} />)}
-          {due.map((t) => (
-            <div key={t.id} role="alert" className="flex items-center justify-between gap-4 rounded border border-accent p-3" data-testid="due">
-              <p className="min-w-0 break-words"><span className="text-muted">Reminder:</span> {t.text}</p>
-              <div className="flex shrink-0 gap-2">
-                <button className={button} onClick={() => setDue((l) => l.filter((x) => x.id !== t.id))}>Dismiss</button>
-                <button className={button} disabled={paused} onClick={() => void send(`done ${t.id}`).then((ok) => { if (ok) setDue((l) => l.filter((x) => x.id !== t.id)); })}>Done</button>
-              </div>
-            </div>
-          ))}
-          {problem && <div role="alert" className="flex items-start justify-between gap-3 p-2 text-warn"><p className="selectable">{problem}</p><button className="shrink-0 underline" onClick={() => setProblem(null)}>Dismiss</button></div>}
-        </div>
-      )}
+      {cards}
       <div className="pill" data-tauri-drag-region>
-        <Mini color={look[state].color} state={state} level={voice.level} />
-        {typing ? (
-          <form className="min-w-0 flex-1" onSubmit={(e) => { e.preventDefault(); const request = text; if (!request.trim() || voice.sending) return; setText(""); hidden.current = false; void send(request).then((ok) => { if (ok) { setTyping(false); if (!hidden.current) void api.companionShow(true); } else setText((typed) => typed || request); }); }}>
-            <input ref={input} aria-label="Ask JARVIS" value={text} maxLength={2000} disabled={paused} onChange={(e) => { hush(); setText(e.target.value); }}
-              placeholder={paused ? "Paused" : "Ask or tell me anything"} className="selectable w-full bg-transparent py-1 outline-none placeholder:text-muted" />
-          </form>
-        ) : (
+        {character(42)}
+        {typing ? typed : (
           <div className="min-w-0 flex-1 leading-tight" data-tauri-drag-region>
-            <p role="status" data-testid="companion-label" data-tauri-drag-region>{look[state].label}{(voice.mic === "live") && <span className="text-xs text-warn"> Voice goes to Google</span>}</p>
+            <p role="status" data-testid="companion-label" data-tauri-drag-region>{label}{(voice.mic === "live") && <span className="text-xs text-warn"> Voice goes to Google</span>}</p>
             {line && <p className="line-clamp-2 text-xs text-muted" data-testid="companion-line" data-tauri-drag-region>{line}</p>}
           </div>
         )}
-        {recording && (
-          <span className="flex shrink-0 items-center gap-2 font-mono text-xs" data-testid="recording">
-            <span className="rec-dot" data-paused={recording.paused} />{clock(recording.seconds)}
-            {small(recording.paused ? "Resume recording" : "Pause recording", recording.paused ? "M8 5l11 7-11 7Z" : "M8 5v14M16 5v14", () => void send(recording.paused ? "resume recording" : "pause recording"))}
-            {small("Stop recording", "M6 6h12v12H6Z", () => void send("stop recording"))}
-          </span>
-        )}
+        {recorder}
         {busy && small("Stop", "M7 7h10v10H7Z", () => { quiet(); active.filter((t) => !t.tool?.startsWith("record.")).forEach((t) => void api.cancel(t.id).catch(() => {})); })}
-        <button type="button" className="talk" aria-label={voice.google || voice.mic === "live" ? (pressed ? "End conversation" : "Start talking") : "Hold to talk"} aria-pressed={pressed} disabled={paused || (!boot.can_hear && !voice.google)}
-          title={voice.google ? "Press once and talk, press again to end (Ctrl+Alt+Space)" : "Hold, speak, let go (Ctrl+Alt+Space)"}
-          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); talk.current(true); }} onPointerUp={() => talk.current(false)} onPointerCancel={() => talk.current(false)}>
-          <Icon name="Talk" />
-        </button>
+        {talkButton}
         {!typing && small("Type", "M3 6h18v12H3ZM7 10h.01M11 10h.01M15 10h.01M8 14h8", () => { setTyping(true); void api.companionShow(true, true).then(() => input.current?.focus()); })}
         {small("Command center", "M4 5h7v6H4ZM13 5h7v14h-7ZM4 13h7v6H4Z", () => void api.openDashboard())}
         {small("Hide", "M5 9l7 7 7-7", () => panel.current("hide"))}
@@ -226,13 +301,22 @@ export function Companion() {
   );
 }
 
-/** The core, small. It moves only while something is really happening. */
-function Mini({ color, state, level }: { color: string; state: string; level: number }) {
+/** What is on the list now, shown for a moment after something was added to it. */
+function Reminders({ version, zone }: { version: number; zone: string }) {
+  const [list, setList] = useState<Todo[]>([]);
+  useEffect(() => { api.todos().then((all) => setList(all.filter((t) => !t.done_at).slice(0, 7)), () => {}); }, [version]);
+  if (!list.length) return null;
+  const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { timeZone: zone }), today = day(Date.now());
+  const when = (ms: number) => new Date(ms).toLocaleString("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", ...(day(ms) === today ? {} : { weekday: "short", day: "numeric", month: "short" }) });
+  const groups: [string, Todo[]][] = [["Today", list.filter((t) => t.due_at && day(t.due_at) === today)], ["Later", list.filter((t) => !t.due_at || day(t.due_at) !== today)]];
   return (
-    <svg className="core size-9 shrink-0" data-state={state} viewBox="0 0 100 100" aria-hidden="true">
-      <g className="outer"><circle cx="50" cy="50" r="44" fill="none" stroke={color} strokeWidth="4" strokeLinecap="round" pathLength="100" strokeDasharray="22 5 38 5 25 5" /></g>
-      <g className="inner"><circle cx="50" cy="50" r="31" fill="none" stroke={color} strokeWidth="4" opacity="0.55" pathLength="100" strokeDasharray="2 3" /></g>
-      <circle cx="50" cy="50" r={9 + Math.min(1, level) * 18} fill={color} />
-    </svg>
+    <section className="job" aria-label="Your list" data-testid="reminders">
+      {groups.filter(([, l]) => l.length).map(([name, l]) => (
+        <div key={name}>
+          <p className="text-accent">{name}</p>
+          <ol>{l.map((t) => <li key={t.id} data-state="later"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4" /></svg><span>{t.text}</span>{t.due_at && <time className="ml-auto shrink-0 text-muted">{when(t.due_at)}</time>}</li>)}</ol>
+        </div>
+      ))}
+    </section>
   );
 }

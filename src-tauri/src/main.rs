@@ -8,14 +8,16 @@ use jarvis_core::{
     record,
     resources::Snapshot,
     store::{GoogleUse, Memory, Task, Todo},
-    tools::{Tool, TOOLS},
+    tools::{spoken_keys, Tool, TOOLS},
 };
+mod panels;
+
 use serde::Serialize;
 use serde_json::json;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -27,16 +29,17 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
-const SHORTCUT: &str = "ctrl+alt+j";
-const TALK_SHORTCUT: &str = "ctrl+alt+space";
-/// Shows the companion ready for typing, or hides it.
-const COMPANION_SHORTCUT: &str = "ctrl+alt+h";
-
 struct App {
     /// Holds the startup error instead of crashing, so the window can explain what went wrong.
     engine: Result<Arc<Engine>, String>,
     shortcut_problem: Option<String>,
     companion: Mutex<Companion>,
+    /// Whether the small companion is on its way somewhere, or following the mouse.
+    following: AtomicBool,
+    /// Something in the companion waits for a click, so it must not move away.
+    held: AtomicBool,
+    /// Where he is working right now, and until when he stays there.
+    errand: Mutex<Option<((i32, i32), Instant)>>,
 }
 
 /// Where the companion is, and why.
@@ -52,6 +55,11 @@ struct Companion {
 impl App {
     fn engine(&self) -> Result<&Arc<Engine>, String> {
         self.engine.as_ref().map_err(Clone::clone)
+    }
+
+    /// Remembers that JARVIS moved the companion himself, not the owner.
+    fn placed(&self, at: PhysicalPosition<i32>) {
+        self.companion.lock().unwrap_or_else(|e| e.into_inner()).put = Some(at);
     }
 }
 
@@ -98,8 +106,76 @@ fn set_paused(app: State<App>, handle: AppHandle, paused: bool) -> Result<(), St
 }
 
 #[tauri::command(async)]
-fn change_config(app: State<App>, change: serde_json::Map<String, serde_json::Value>) -> Result<Config, String> {
-    app.engine()?.change_config(change)
+fn change_config(app: State<App>, handle: AppHandle, change: serde_json::Map<String, serde_json::Value>) -> Result<Config, String> {
+    let engine = app.engine()?;
+    let keys = |c: &Config| [c.key_open.clone(), c.key_talk.clone(), c.key_ask.clone(), c.key_stop.clone()];
+    let before = engine.config();
+    let config = engine.change_config(change)?;
+    if keys(&before) != keys(&config) {
+        if let Some(problem) = listen_for_keys(&handle, &config) {
+            // Back to keys that worked, so nobody is left without any.
+            let old = serde_json::Map::from_iter([("key_open", &before.key_open), ("key_talk", &before.key_talk), ("key_ask", &before.key_ask), ("key_stop", &before.key_stop)].map(|(k, v)| (k.to_string(), json!(v))));
+            let _ = engine.change_config(old);
+            listen_for_keys(&handle, &before);
+            return Err(problem);
+        }
+    }
+    if before.companion_size != config.companion_size {
+        app.held.store(false, Ordering::SeqCst);
+        place_companion(&handle);
+        panels::follow(&handle);
+    }
+    Ok(config)
+}
+
+/// The companion says whether something in it can be clicked right now. Next to the mouse it is click-through otherwise.
+#[tauri::command(async)]
+fn companion_hold(app: State<App>, handle: AppHandle, on: bool) {
+    app.held.store(on, Ordering::SeqCst);
+    if let Some(w) = handle.get_webview_window("companion") {
+        let cursor = app.engine().is_ok_and(|e| e.config().companion_size == "cursor");
+        let _ = w.set_ignore_cursor_events(cursor && !on);
+    }
+    if !on {
+        panels::follow(&handle);
+    }
+}
+
+/// Registers the shortcuts that work everywhere. Returns what went wrong, for the owner.
+fn listen_for_keys(handle: &AppHandle, config: &Config) -> Option<String> {
+    let keys = handle.global_shortcut();
+    let _ = keys.unregister_all();
+    let pressed = |e: &tauri_plugin_global_shortcut::ShortcutEvent| e.state() == ShortcutState::Pressed;
+    let open = keys.on_shortcut(config.key_open.as_str(), move |handle, _, event| {
+        if pressed(&event) {
+            show(handle);
+            let _ = handle.emit("focus", ());
+        }
+    });
+    // Hold to talk. The window comes up first, so the microphone is never on without a visible sign.
+    let talk = keys.on_shortcut(config.key_talk.as_str(), move |handle, _, event| {
+        let down = pressed(&event);
+        if down && !at_dashboard(handle) {
+            show_companion(handle, true, false);
+        }
+        let _ = handle.emit("talk", down);
+    });
+    let ask = keys.on_shortcut(config.key_ask.as_str(), move |handle, _, event| {
+        if pressed(&event) {
+            let seen = handle.get_webview_window("companion").is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
+            show_companion(handle, !seen, true);
+            let _ = handle.emit("companion", !seen);
+        }
+    });
+    let stop = keys.on_shortcut(config.key_stop.as_str(), move |handle, _, event| {
+        if pressed(&event) {
+            if let Ok(engine) = handle.state::<App>().engine() {
+                engine.halt();
+            }
+        }
+    });
+    let taken: Vec<String> = [(open, &config.key_open), (talk, &config.key_talk), (ask, &config.key_ask), (stop, &config.key_stop)].into_iter().filter(|(r, _)| r.is_err()).map(|(_, k)| spoken_keys(k)).collect();
+    (!taken.is_empty()).then(|| format!("{} is used by another program, so it won't reach JARVIS.", taken.join(" and ")))
 }
 
 /// Adds a folder the owner picks in Windows' own dialog. Returns nothing when they cancel.
@@ -243,6 +319,7 @@ fn show_companion(handle: &AppHandle, on: bool, typing: bool) {
         place_companion(handle);
         let _ = window.show();
     }
+    panels::follow(handle);
     let had = window.is_focused().unwrap_or(false);
     let _ = window.set_focusable(typing);
     if typing {
@@ -254,10 +331,12 @@ fn show_companion(handle: &AppHandle, on: bool, typing: bool) {
 }
 
 /// Puts the companion where the owner wants it, on the screen they are working on.
-fn place_companion(handle: &AppHandle) {
+pub(crate) fn place_companion(handle: &AppHandle) {
     let (Some(window), Some(app)) = (handle.get_webview_window("companion"), handle.try_state::<App>()) else { return };
     let Ok(engine) = app.engine() else { return };
-    let wanted = engine.config().companion_place;
+    let config = engine.config();
+    let following = config.companion_size == "cursor";
+    let wanted = config.companion_place;
     let mut companion = app.companion.lock().unwrap_or_else(|e| e.into_inner());
     let middle = |r: windows::Win32::Foundation::RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     let own: Option<(i32, i32)> = wanted.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
@@ -282,6 +361,8 @@ fn place_companion(handle: &AppHandle) {
         _ => ((left + right - w) / 2, bottom - h - gap),
     };
     let put = PhysicalPosition { x: x.min(right - w).max(left), y: y.min(bottom - h).max(top) };
+    // Beside the mouse only the size is set here; `follow` does the moving.
+    let put = if following { window.outer_position().unwrap_or(put) } else { put };
     companion.put = Some(put);
     drop(companion);
     // Moving first lets Windows apply the new screen's scaling before the size is set.
@@ -304,7 +385,7 @@ fn companion_moved(handle: &AppHandle, to: PhysicalPosition<i32>) {
         let (Ok(now), Ok(size), Ok(engine)) = (window.outer_position(), window.outer_size(), app.engine()) else { return };
         let mut companion = app.companion.lock().unwrap_or_else(|e| e.into_inner());
         let ours = companion.put.is_some_and(|p| (p.x - now.x).abs() < 3 && (p.y - now.y).abs() < 3);
-        if now != to || ours || !window.is_visible().unwrap_or(false) {
+        if now != to || ours || !window.is_visible().unwrap_or(false) || app.following.load(Ordering::SeqCst) {
             return;
         }
         companion.put = Some(now);
@@ -378,7 +459,23 @@ fn main() {
                     }
                 }
                 Event::Panel(what) => {
-                    let _ = handle.emit("panel", what);
+                    if let Some(content) = what.strip_prefix("open:").and_then(|c| serde_json::from_str(c).ok()) {
+                        return panels::open(&handle, content);
+                    }
+                    if let Some(place) = what.strip_prefix("at:") {
+                        let at: Vec<i32> = place.splitn(3, ',').take(2).filter_map(|n| n.parse().ok()).collect();
+                        if let (Some(app), &[x, y]) = (handle.try_state::<App>(), at.as_slice()) {
+                            *app.errand.lock().unwrap_or_else(|e| e.into_inner()) = Some(((x, y), Instant::now() + Duration::from_millis(2600)));
+                            panels::follow(&handle);
+                        }
+                        let _ = handle.emit("at", place.splitn(3, ',').nth(2).unwrap_or(""));
+                        return;
+                    }
+                    // A panel in front is meant before the answer above the companion.
+                    let done = what != "quiet" && panels::act(&handle, what);
+                    if !done || what == "hide" {
+                        let _ = handle.emit("panel", what);
+                    }
                 }
                 Event::Recording(state) => {
                     // Never record without a visible sign.
@@ -388,32 +485,9 @@ fn main() {
                     let _ = handle.emit("recording", state);
                 }
             }));
-            let registered = app.global_shortcut().on_shortcut(SHORTCUT, |handle, _, event| {
-                if event.state() == ShortcutState::Pressed {
-                    show(handle);
-                    let _ = handle.emit("focus", ());
-                }
-            });
-            // Hold to talk. The window comes up first, so the microphone is never on without a visible sign.
-            let talk = app.global_shortcut().on_shortcut(TALK_SHORTCUT, |handle, _, event| {
-                let down = event.state() == ShortcutState::Pressed;
-                if down && !at_dashboard(handle) {
-                    show_companion(handle, true, false);
-                }
-                let _ = handle.emit("talk", down);
-            });
-            let companion = app.global_shortcut().on_shortcut(COMPANION_SHORTCUT, |handle, _, event| {
-                if event.state() == ShortcutState::Pressed {
-                    let seen = handle.get_webview_window("companion").is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
-                    show_companion(handle, !seen, true);
-                    let _ = handle.emit("companion", !seen);
-                }
-            });
-            let taken = [(registered, "Ctrl+Alt+J"), (talk, "Ctrl+Alt+Space"), (companion, "Ctrl+Alt+H")];
-            let taken: Vec<_> = taken.iter().filter(|(r, _)| r.is_err()).map(|(_, keys)| *keys).collect();
-            let shortcut_problem = (!taken.is_empty())
-                .then(|| format!("{} is used by another program, so it won't reach JARVIS.", taken.join(" and ")));
-            app.manage(App { engine, shortcut_problem, companion: Mutex::default() });
+            let shortcut_problem = listen_for_keys(app.handle(), &engine.as_ref().map(|e| e.config()).unwrap_or_default());
+            app.manage(panels::Panels::default());
+            app.manage(App { engine, shortcut_problem, companion: Mutex::default(), following: AtomicBool::new(false), held: AtomicBool::new(false), errand: Mutex::default() });
             WebviewWindowBuilder::new(app, "companion", WebviewUrl::App("index.html?companion".into()))
                 .title("JARVIS companion")
                 .inner_size(420.0, 80.0)
@@ -469,12 +543,16 @@ fn main() {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            WindowEvent::Destroyed => panels::gone(window.app_handle(), window.label()),
+            WindowEvent::Resized(size) => panels::resized(window.app_handle(), window.label(), *size),
+            WindowEvent::Focused(true) => panels::fronted(window.app_handle(), window.label()),
             WindowEvent::Moved(to) if window.label() == "companion" => companion_moved(window.app_handle(), *to),
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             boot, submit, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, live_text,
-            live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot
+            live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot,
+            companion_hold, panels::open_panel, panels::panel_info, panels::panel_fit, panels::panel_act, panels::panel_front, panels::panel_mirror, panels::panel_touch, panels::panel_picture, panels::panels, panels::panel_move, panels::panel_close
         ])
         .run(tauri::generate_context!())
         .expect("JARVIS could not start its window");

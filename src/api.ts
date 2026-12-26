@@ -1,6 +1,8 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import type { Task } from "./state.ts";
 
+export type Look = "core" | "tide" | "pip" | "ember" | "prism";
+
 export interface Config {
   owner_name: string;
   occupation: string;
@@ -13,6 +15,21 @@ export interface Config {
   screen_to_google: boolean;
   companion_place: string;
   companion_stays: boolean;
+  companion_look: Look;
+  companion_size: "full" | "small" | "cursor";
+  glass: boolean;
+  performance: "auto" | "full" | "low";
+  key_open: string;
+  key_talk: string;
+  key_ask: string;
+  key_stop: string;
+  knowledge_folders: string[];
+  hands_enabled: boolean;
+  hands_speed: number;
+  hands_pinch: number;
+  job_steps: number;
+  job_minutes: number;
+  set_up: boolean;
   recording_frames: number;
   record_microphone: boolean;
   record_sound: boolean;
@@ -90,7 +107,25 @@ export interface GoogleUse {
   seconds: number;
 }
 
+/** What a floating panel shows. */
+export type Content =
+  | { kind: "answer"; task: number; title: string }
+  | { kind: "window"; handle: number; title: string }
+  | { kind: "picture"; path: string; title: string };
+
+/** Where a long job stands. */
+export interface Job { goal: string; steps: { text: string; seen: string }[]; notes: string[]; log: string[]; used: number; most: number; now: string; paused: boolean }
+
 export const api = {
+  openPanel: (task: number, title: string) => invoke<void>("open_panel", { task, title }),
+  panelInfo: () => invoke<{ content: Content; pinned: boolean; glass: boolean }>("panel_info"),
+  panelFit: (height: number) => invoke<void>("panel_fit", { height }),
+  panelAct: (what: string) => invoke<boolean>("panel_act", { what }),
+  panelFront: () => invoke<void>("panel_front"),
+  panelMirror: (x: number, y: number, w: number, h: number, visible: boolean) => invoke<[number, number] | null>("panel_mirror", { x, y, w, h, visible }),
+  panelTouch: (x: number, y: number, how: string, steps = 1) => invoke<void>("panel_touch", { x, y, how, steps }),
+  panelPicture: () => invoke<ArrayBuffer>("panel_picture"),
+  companionHold: (on: boolean) => invoke<void>("companion_hold", { on }),
   boot: () => invoke<Boot>("boot"),
   submit: (request: string) => invoke<Task>("submit", { request }),
   decide: (id: number, approved: boolean) => invoke<Task>("decide", { id, approved }),

@@ -1,6 +1,23 @@
 {
   "identifier": "main",
   "description": "The window may listen for JARVIS events and move, resize or hide itself. Its commands are the ones listed in main.rs.",
-  "windows": ["main", "companion"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-emit", "core:event:allow-unlisten", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize", "core:window:allow-toggle-maximize", "core:window:allow-minimize", "core:window:allow-close"]
+  "windows": [
+    "main",
+    "companion",
+    "panel-*",
+    "hands"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-emit",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-is-fullscreen"
+  ]
 }
