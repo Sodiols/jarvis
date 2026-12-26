@@ -19,8 +19,10 @@ export interface VoiceState {
   /** Google's voice can't be used until its allowance or key is sorted out. */
   googleDown: boolean;
   sending: boolean;
+  /** Windows is asking whether the microphone may be used, and waits for a click. */
+  asking: boolean;
 }
-export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, spoken: "", googleDown: false, sending: false };
+export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, spoken: "", googleDown: false, sending: false, asking: false };
 
 interface Needs {
   config?: Config;
@@ -109,6 +111,7 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
     void attempt(async () => {
       try {
         call.current = await goLive({
+          asking: (asking) => set({ asking }),
           listening: () => set({ mic: "live" }),
           reconnecting: () => set({ mic: "connecting" }),
           speaking: (speaking) => set({ speaking }),
@@ -140,7 +143,7 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
     tasks.filter((t) => t.tool === "chat" && isActive(t)).forEach((t) => void api.cancel(t.id).catch(() => {}));
     void attempt(async () => {
       let recording: Recording;
-      try { recording = await record(); } catch { throw MIC_HELP; }
+      try { recording = await record((asking) => set({ asking })); } catch { throw MIC_HELP; }
       void api.warm();
       set({ mic: "listening" });
       const limit = Date.now() + 110_000;

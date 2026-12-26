@@ -25,13 +25,17 @@ const NATIVE = `Add-Type -ReferencedAssemblies System.Drawing 'using System; usi
   public static string All(uint pid) { SetProcessDpiAwarenessContext((IntPtr)(-4)); var o = new StringBuilder(); EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) { var s = new StringBuilder(200); GetWindowText(h, s, 200); R r; GetWindowRect(h, out r); if (s.Length > 0) o.AppendLine(s + "|" + r.L + "|" + r.T + "|" + (r.Ri - r.L) + "|" + (r.B - r.T) + "|" + GetWindowLong(h, -20)); } return true; }, IntPtr.Zero); return o.ToString(); }
   public static string Color(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b)) { g.CopyFromScreen(x, y, 0, 0, new Size(1, 1)); var c = b.GetPixel(0, 0); return c.R + "," + c.G + "," + c.B; } }
   public static void Shot(int x, int y, int w, int h, string to) { SetProcessDpiAwarenessContext((IntPtr)(-4)); using (var b = new Bitmap(w, h)) using (var g = Graphics.FromImage(b)) { g.CopyFromScreen(x, y, 0, 0, new Size(w, h)); b.Save(to); } }
-  public static void Mouse(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); SetCursorPos(x, y); } }'; `;
+  public static void Mouse(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); SetCursorPos(x, y); }
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int hh, uint f);
+  public static void Put(uint pid, string title, int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); var s = new StringBuilder(200); GetWindowText(h, s, 200); if (p == pid && s.ToString() == title) SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, 0x15); return true; }, IntPtr.Zero); } }'; `;
 const native = (command) => { const r = spawnSync("powershell", ["-NoProfile", "-Command", NATIVE + command], { encoding: "utf8", timeout: 30000 }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
 const windows = (pid) => native(`[W]::All(${pid})`).split(/\r?\n/).filter(Boolean).map((l) => { const [title, x, y, w, h, style] = l.split("|"); return { title, x: +x, y: +y, w: +w, h: +h, style: +style }; });
 const photo = (r, name) => { if (shots && !hidden) native(`[W]::Shot(${r.x}, ${r.y}, ${r.w}, ${r.h}, '${join(resolve(shots), name)}')`); };
 
+// Part 9 needs Windows' real question about the microphone, which the other parts answer by themselves.
+const asks = process.env.JARVIS_ONLY === "9";
 const app = spawn(exe, { stdio: "ignore", env: { ...process.env, JARVIS_DATA_DIR: dir, JARVIS_GOOGLE_ADDRESS: `http://127.0.0.1:${pretend.address().port}`, JARVIS_LIVE_ADDRESS: `ws://127.0.0.1:${pretend.address().port}/live`, WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --use-fake-ui-for-media-stream --use-fake-device-for-media-stream${camera ? ` --use-file-for-fake-video-capture=${camera}` : ""}` } });
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}${asks ? "" : " --use-fake-ui-for-media-stream"} --use-fake-device-for-media-stream${camera ? ` --use-file-for-fake-video-capture=${camera}` : ""}` } });
 let practice;
 const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page" && t.webSocketDebuggerUrl);
 async function attach(page) {
@@ -198,6 +202,42 @@ try {
   await until("the hand window to close", async () => !(await pages()).some((p) => p.url.includes("?hands")));
   console.log("7  the hand window shows its light, puts the answer into panes, and goes away with the camera");
   assert.deepEqual(stage.errors, []);
+  }
+
+  // 9. Beside the mouse he stands still and can be clicked while something waits for a yes, his own question or Windows'.
+  if (asks) {
+    const change = async (c) => { const config = await invoke("change_config", { change: c }); await small.js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'config', payload: ${JSON.stringify(config)} })`); };
+    const him = () => windows(app.pid).find((w) => w.title === "JARVIS companion"), through = (w) => !!(w.style & 0x20);
+    const [, , wide, high] = native("Add-Type -AssemblyName System.Windows.Forms; [void][W]::SetProcessDpiAwarenessContext([IntPtr](-4)); $a = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; \"0|0|$($a.Width)|$($a.Height)\"").split("|").map(Number);
+    const still = async (what) => {
+      let before = await until(`${what}: clickable`, () => { const w = him(); return w && !through(w) && w; });
+      await sleep(600); before = him();
+      assert(before.x >= 0 && before.y >= 0 && before.x + before.w <= wide && before.y + before.h <= high, `${what}: part of it is off the screen: ${JSON.stringify(before)} in ${wide} by ${high}`);
+      for (const [x, y] of hidden ? [[0, 0]] : [[300, 300], [900, 500]]) {
+        if (!hidden) native(`[W]::Mouse(${x}, ${y})`);
+        await sleep(900);
+        const now = him();
+        assert.deepEqual([now.x, now.y, through(now)], [before.x, before.y, false], `${what}: he moved away from the mouse that wanted to click him`);
+      }
+    };
+    await ask("remember that I publish on Fridays");
+    await change({ companion_size: "cursor" });
+    await until("clicks to go through him", () => through(him()));
+    if (hidden) native(`[W]::Put(${app.pid}, 'JARVIS companion', ${wide - 60}, ${high - 50})`); else { native(`[W]::Mouse(${wide - 5}, ${high - 5})`); await sleep(1200); }
+    await invoke("submit", { request: "forget 1" });
+    await until("his question", () => small.js(`!!document.querySelector('[data-testid=approval]')`));
+    await still("his own question");
+    if (shots) await picture(small, "asks-beside-mouse.png");
+    const no = await small.js(`(() => { const b = [...document.querySelectorAll('[data-testid=approval] button')].find((b) => b.innerText === 'No').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+    await press(small, ...no);
+    await until("the answer to count", () => small.js(`!document.querySelector('[data-testid=approval]')`));
+    await until("clicks to go through him again", () => through(him()));
+    // Windows' own question about the microphone.
+    await small.js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'talk', payload: true })`);
+    await until("him to say what to press", () => small.js(`document.querySelector('[data-testid=companion-line]')?.innerText.includes('Press Allow')`));
+    await still("the microphone question");
+    console.log("windows of the question: " + native(`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match '${dir.split("\\").pop()}' } | ForEach-Object { [W]::All($_.ProcessId) }`).replace(/\s*\r?\n/g, "; "));
+    console.log("9  he stands still, whole and clickable while something waits for a yes, and follows again after it");
   }
 
   // 8. What each state costs, only when asked for: JARVIS_ONLY=8.

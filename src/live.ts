@@ -1,3 +1,4 @@
+import { microphone } from "./mic.ts";
 import { Channel } from "@tauri-apps/api/core";
 import { api } from "./api.ts";
 
@@ -9,6 +10,8 @@ type Event =
   | { kind: "ended"; message: string | null; retry: boolean };
 
 export interface Handlers {
+  /** Windows is asking whether the microphone may be used. */
+  asking: (on: boolean) => void;
   listening: () => void;
   reconnecting: () => void;
   /** The words that can be heard by now. They arrive before their sound has been played. */
@@ -76,10 +79,7 @@ function loudness(meter: AnalyserNode): number {
 
 /** Opens the microphone and a live conversation with Google. Both end together. */
 export async function goLive(on: Handlers): Promise<Call> {
-  // Echo cancelling keeps him from hearing, and interrupting, himself.
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  });
+  const stream = await microphone(on.asking);
   const ears = new AudioContext({ sampleRate: 16000 });
   const voice = new Voice(on.speaking);
   const meter = ears.createAnalyser();

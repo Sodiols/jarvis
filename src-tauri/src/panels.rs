@@ -495,6 +495,12 @@ pub fn hand_mouse(window: WebviewWindow, handle: AppHandle, x: f64, y: f64, act:
     Ok((px, py))
 }
 
+/// The nearest place where a window lies wholly inside an area.
+fn within(at: PhysicalPosition<i32>, size: PhysicalSize<u32>, area: tauri::PhysicalRect<i32, u32>) -> PhysicalPosition<i32> {
+    let keep = |v: i32, len: u32, from: i32, room: u32| v.min(from + room as i32 - len as i32).max(from);
+    PhysicalPosition { x: keep(at.x, size.width, area.position.x, area.size.width), y: keep(at.y, size.height, area.position.y, area.size.height) }
+}
+
 /// Lets a small companion glide to a point and back, or follow the mouse. Runs only while it is needed.
 pub fn follow(handle: &AppHandle) {
     let handle = handle.clone();
@@ -508,12 +514,21 @@ pub fn follow(handle: &AppHandle) {
         let mut still = 0u32;
         loop {
             let (Some(w), Some(c)) = (handle.get_webview_window("companion"), config(&handle)) else { break };
-            let errand = app.errand.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, until)| *until > std::time::Instant::now()).map(|(p, _)| p);
+            let errand = app.errand.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, until)| *until > std::time::Instant::now() && c.companion_size != "full").map(|(p, _)| p);
             let mouse = c.companion_size == "cursor";
             let visible = w.is_visible().unwrap_or(false);
             if !visible || (!mouse && errand.is_none()) || app.held.load(std::sync::atomic::Ordering::SeqCst) {
                 if mouse && visible {
-                    // Something in it waits for a click, so it stays where it is.
+                    // Something in it waits for a click, so it stays where it is, with all its buttons on the screen.
+                    if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+                        // The screen its corner is on, which is where the owner is looking, even if a card has made it reach into the next one.
+                        let here = |m: &tauri::Monitor| (m.position().x..m.position().x + m.size().width as i32).contains(&p.x) && (m.position().y..m.position().y + m.size().height as i32).contains(&p.y);
+                        let screen = w.available_monitors().unwrap_or_default().into_iter().find(here).or_else(|| w.current_monitor().ok().flatten());
+                        if let Some(put) = screen.map(|m| within(p, s, *m.work_area())).filter(|put| *put != p) {
+                            app.placed(put);
+                            let _ = w.set_position(put);
+                        }
+                    }
                     std::thread::sleep(Duration::from_millis(120));
                     at = None;
                     continue;
@@ -523,7 +538,11 @@ pub fn follow(handle: &AppHandle) {
             let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) else { break };
             let scale = w.scale_factor().unwrap_or(1.0);
             let from = at.unwrap_or((f64::from(p.x), f64::from(p.y)));
-            let Some(aim) = errand.or_else(|| jarvis_core::screen::pointer().map(|p| (p.x, p.y))) else { break };
+            let Some(aim) = errand.or_else(|| jarvis_core::screen::pointer().map(|p| (p.x, p.y))) else {
+                // Windows hides the mouse while it asks for an administrator or is locked. It comes back.
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            };
             // Beside the pointer, on the side with room.
             let (dx, dy) = (18.0 * scale, 16.0 * scale);
             let mut to = (f64::from(aim.0) + dx, f64::from(aim.1) + dy);
@@ -556,6 +575,15 @@ pub fn follow(handle: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_companion_has_all_its_buttons_on_the_screen() {
+        let area = tauri::PhysicalRect { position: PhysicalPosition { x: -1920, y: 0 }, size: PhysicalSize { width: 1920, height: 1040 } };
+        let at = |x, y| { let p = within(PhysicalPosition { x, y }, PhysicalSize { width: 500, height: 200 }, area); (p.x, p.y) };
+        assert_eq!(at(-900, 300), (-900, 300));
+        assert_eq!(at(-40, 1030), (-500, 840));
+        assert_eq!(at(-2000, -10), (-1920, 0));
+    }
 
     #[test]
     fn a_new_panel_stays_clear_of_the_others_and_of_the_mouse() {

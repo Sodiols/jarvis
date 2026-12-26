@@ -7,11 +7,19 @@ export interface Recording {
   stop: () => Promise<Uint8Array | null>;
 }
 
+/** Opens the microphone. `asking` is true while Windows shows its own question about it, which only the owner can answer. */
+export async function microphone(asking: (on: boolean) => void): Promise<MediaStream> {
+  const known = await navigator.permissions.query({ name: "microphone" }).catch(() => undefined);
+  if (known?.state !== "granted") asking(true);
+  try {
+    // Echo cancelling keeps him from hearing, and interrupting, himself.
+    return await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } finally { asking(false); }
+}
+
 /** Switches the microphone on. The sound stays in memory and is never saved. */
-export async function record(): Promise<Recording> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  });
+export async function record(asking: (on: boolean) => void): Promise<Recording> {
+  const stream = await microphone(asking);
   const context = new AudioContext({ sampleRate: RATE });
   const meter = context.createAnalyser();
   meter.fftSize = 512;

@@ -155,9 +155,9 @@ export function Companion() {
     return () => { clearTimeout(settle); clearTimeout(leave); };
   }, [rest, lastDone]);
 
-  // Next to the mouse he can't be clicked, except while something waits for a click.
-  const clickable = mode !== "cursor" || typing || waiting.length > 0 || due.length > 0 || !!problem;
-  useEffect(() => { if (boot) void api.companionHold(clickable && mode === "cursor"); }, [boot, clickable, mode]);
+  // He stands still, and next to the mouse can be clicked, only while something waits for a click.
+  const stays = typing || waiting.length > 0 || due.length > 0 || !!problem || voice.asking;
+  useEffect(() => { if (boot) void api.companionHold(stays); }, [boot, stays, mode]);
 
   // Something needs the owner: come up even if they had hidden him.
   const needs = waiting.length > 0 || due.length > 0;
@@ -173,7 +173,8 @@ export function Companion() {
 
   const recent = tasks.find((t) => t.created_at >= born && t.origin === "owner" && t.completed_at && now - t.completed_at < LINGER_MS + 1000 && !isWritten(t));
   const step = active.find((t) => t.origin !== "owner" && t !== job) ?? active.find((t) => t !== job) ?? active[0];
-  const line = voice.mic === "live" && (voice.captions.jarvis || voice.captions.owner) ? voice.captions.jarvis || voice.captions.owner
+  const line = voice.asking ? "Press Allow, so I can hear you."
+    : voice.mic === "live" && (voice.captions.jarvis || voice.captions.owner) ? voice.captions.jarvis || voice.captions.owner
     : step ? (step.origin === "owner" && isWritten(step) ? step.request : step.progress ?? step.request)
     : recent ? recent.result ?? recent.error ?? "" : "";
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
