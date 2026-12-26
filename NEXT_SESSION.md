@@ -1,36 +1,19 @@
 # Start here
 
-Written 2026-12-26 when the usage limit cut the work short. Goal: [PROJECT_GOAL.md](PROJECT_GOAL.md). Checklist: [VIDEO_FEATURE_MATRIX.md](VIDEO_FEATURE_MATRIX.md). Work only in this worktree, on branch `jarvis-v7`. Another session works on `master` in the main folder, and `master` is public on GitHub. Nothing of V7 has been pushed.
+Goal: [PROJECT_GOAL.md](PROJECT_GOAL.md). Checklist, feature by feature: [VIDEO_FEATURE_MATRIX.md](VIDEO_FEATURE_MATRIX.md). V7 is built and runs, but it is not finished: most of it has been tried only with a pretend Google and a filmed pair of hands.
 
-## First step
+## Still to do
 
-The window side has not compiled yet. Earlier tries were ended by the time limit of the command that ran them (exit code 143), not by a fault. The first build takes well over five minutes: run it in the background without a limit. Then expect ordinary errors in `src-tauri/src/panels.rs` and `main.rs`.
+1. Measure memory and processor use in each state (`JARVIS_ONLY=8 node tests/v7.e2e.mjs`). The first try hung; the hand window brought JARVIS to about 1.2 GB.
+2. On a quiet desktop, with nobody at the mouse: `node tests/v7.e2e.mjs` in full (part 4, the live window, has never run on a real screen), then the core tests `presses_and_types`, `the_mouse` and `own_window`.
+3. The full `npm run test:app`, and Gemma's exam (`talks`), because `ai_rules.txt` changed.
+4. No test yet: changing shortcuts in the running app, the first-time setup, the list card.
+5. Compare with the three videos once more. Write TEST_RESULTS.md and KNOWN_ISSUES.md, and update PROGRESS.md.
 
-## Works and is tested
+## Only the owner can try
 
-- Drawings (`src/draw.ts`, `Drawing.tsx`): flow, mind, timeline, chart, plot, sketch, diagram, solid. 7 tests, and looked at in the gallery (`npm run dev`, then `/tests/gallery/`). Never tried with the real Google.
-- Voice: reconnects, takes typed words and news. Pretend Google only.
-- The pointer, selected text, finding by sight, all mouse actions. Tried in a real window (`the_mouse`) with a pretend Google.
-- Long jobs (`job.rs`): plan, checkpoints, pause, stop, picked up after a restart, circles, budget. Pretend Google only. Working in another window while the owner is busy has no test yet.
+The real Google key and voice, a person in front of the camera, CapCut, Canva, Google Docs and YouTube Studio.
 
-## Written, not tried
+## The app test
 
-- `src-tauri/src/panels.rs`, `core/src/mirror.rs`, `src/Panel.tsx`: floating panels, live web pages, live windows, pictures. Unknown: whether Windows draws the live view above the page inside the panel.
-- `src/Character.tsx`, the new `Companion.tsx`, `JobCard.tsx`: five characters, small and cursor size, job card, list card. They pass the type check only.
-- Selecting text and pasting. Four changeable shortcuts, with Ctrl+Alt+End as the emergency stop.
-- `tests/app.e2e.mjs` still expects drawings above the companion. They now open in a panel, so step 9c needs changing.
-
-## Not started
-
-1. Settings pages for: look, size, glass, performance, shortcuts, job limits. The settings exist in `config.rs`; no page shows them.
-2. Knowledge folders (`knowledge_folders` in the settings does nothing yet).
-3. Memory: "do the same for the rest", references to earlier work.
-4. Hand control and air guitar (`hands_*` settings do nothing yet). MediaPipe was the candidate.
-5. First steps for a new owner, hearing a voice before choosing it.
-6. Performance and memory measurements, the full app test, the final audit, TEST_RESULTS.md, KNOWN_ISSUES.md, and updating PROGRESS.md, ARCHITECTURE.md and SECURITY.md.
-
-`Config::validate` should refuse the settings of 2 and 4 until they work.
-
-## Last test results
-
-Interface: 15 of 15. Core, before the panel tools were added: 34 library and 26 integration tests passed. After: 35 library tests passed; the integration tests were not run again.
+`tests/v7.e2e.mjs` takes `JARVIS_EXE`, `JARVIS_CAMERA` (a .y4m film), `JARVIS_HIDDEN=1` (leaves out what needs a real screen) and `JARVIS_ONLY` (parts, such as `1,5`). Parts 8 and 9 run only when named. Part 9 checks that he stands still while something waits for a click.
