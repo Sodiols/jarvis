@@ -554,7 +554,7 @@ mod tests {
     fn every_listed_action_is_understood() {
         let now: ZonedDateTime = "2026-12-26T13:30:00[Asia/Dhaka]".parse().unwrap();
         let args = json!({"app": "notepad", "name": "x", "fact": "x", "number": 1, "task": "x", "project": "x", "query": "x", "question": "x", "site": "x", "url": "x", "what": "x",
-            "goal": "x", "key": "enter", "action": "start", "folder": "x", "kind": "x", "how": "x", "to": "x", "text": "x"});
+            "goal": "x", "key": "enter", "action": "start", "folder": "x", "kind": "x", "how": "x", "to": "x", "text": "x", "mode": "air"});
         for action in crate::live::actions().as_array().unwrap() {
             assert!(action["parameters"]["properties"].get("do").is_none(), "\"do\" already names the action itself: {action}");
             let found = plan(action["name"].as_str().unwrap(), &args, "", &now).unwrap_or_else(|_| panic!("{action}"));

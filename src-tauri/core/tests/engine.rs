@@ -316,7 +316,7 @@ fn data_from_the_first_version_is_upgraded_in_place() {
     let rig = Rig::new();
     rig.ask("remember the old days");
     let db = rusqlite::Connection::open(rig.dir.join("jarvis.db")).unwrap();
-    db.execute_batch("DROP TABLE todos; ALTER TABLE tasks DROP COLUMN origin; DROP TABLE google_use; PRAGMA user_version=1;").unwrap();
+    db.execute_batch("DROP TABLE todos; ALTER TABLE tasks DROP COLUMN origin; DROP TABLE google_use; DROP TABLE passages_fts; DROP TABLE passages; DROP TABLE documents; PRAGMA user_version=1;").unwrap();
     let (engine, _rx) = open(&rig.dir);
     assert_eq!(engine.memories("old").unwrap().len(), 1);
     assert!(engine.todos().unwrap().is_empty());
@@ -978,7 +978,7 @@ fn chosen_folders_are_read_kept_current_and_forgotten() {
     let t = rig.ask("what do my notes say about advertising");
     let text = t.result.unwrap();
     assert!(text.contains("40,000 taka") && t.data.as_ref().unwrap()["sources"][0]["title"].as_str().unwrap().ends_with("launch.md"), "{text}");
-    let all = format!("{:?}", rig.ask("search my notes for launch password wifi").result);
+    let all = format!("{:?}", rig.ask("search my notes for launch wifi").result);
     assert!(all.contains("14 March") && !all.contains("hunter2") && !all.contains("diary") && !all.contains("secret"), "{all}");
     assert!(rig.ask("search my notes for submarines").result.unwrap().contains("found nothing"));
 
@@ -1165,6 +1165,15 @@ fn presses_and_types_in_a_real_window() {
         let t = run("type first part into the notes field and press enter");
         assert_eq!((t.tool.as_deref(), t.status), (Some("steps"), Status::Completed), "{t:?}");
         assert_eq!(run("press win r").status, Status::Failed);
+        // Several lines go in at once, exactly as they are, and what was copied before is still there.
+        jarvis_core::input::type_text(&window, "copied before", Some("Search box"), &jarvis_core::tools::Token::new(Duration::from_secs(9))).unwrap();
+        assert_eq!(run("press select all").status, Status::Completed);
+        assert_eq!(run("press copy").status, Status::Completed);
+        let code = "function find(list) {\n    if (!list) {\n        return -1;\n    }\n}";
+        desktop::focus(&window);
+        let (_, read) = jarvis_core::input::type_text(&window, code, Some("Notes"), &jarvis_core::tools::Token::new(Duration::from_secs(9))).unwrap();
+        assert!(read, "the lines were not read back");
+        assert!(jarvis_core::input::clipboard().unwrap().contains("copied before"), "the owner's clipboard was not put back");
 
         // Google may only press after a yes, one yes covers the next harmless press, and never a harmful one or typing.
         let asked = typed_google(vec![

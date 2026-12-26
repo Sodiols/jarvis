@@ -335,6 +335,37 @@ pub fn clipboard() -> Option<String> {
     }
 }
 
+/// Puts text on the clipboard.
+fn set_clipboard(text: &str) -> bool {
+    use windows::Win32::{Foundation::HANDLE, System::{DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData}, Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE}}};
+    let wide: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).collect();
+    unsafe {
+        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return false };
+        let to = GlobalLock(memory).cast::<u16>();
+        if to.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), to, wide.len());
+        let _ = GlobalUnlock(memory);
+        // Another program may be using the clipboard for a moment.
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                // From here on the memory belongs to Windows.
+                let done = EmptyClipboard().is_ok() && SetClipboardData(13, Some(HANDLE(memory.0))).is_ok();
+                let _ = CloseClipboard();
+                return done;
+            }
+            sleep(Duration::from_millis(30));
+        }
+        false
+    }
+}
+
+/// Whether the clipboard holds something that isn't text, such as a picture, which couldn't be put back.
+fn clipboard_is_precious() -> bool {
+    unsafe { windows::Win32::System::DataExchange::CountClipboardFormats() > 0 && clipboard().is_none() }
+}
+
 /// Selects words that a program shows, and returns what is selected afterwards.
 pub fn select_text(window: &Window, words: &str, token: &Token) -> Result<String, Fail> {
     let _pixels = Pixels::real();
@@ -511,6 +542,23 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
     }
     let before = value(&e).unwrap_or_default();
     hands_off(token)?;
+    // Editors add their own indentation to typed lines, so longer texts go in at once, and the clipboard is put back.
+    if (text.contains('\n') || text.chars().count() > 280) && !clipboard_is_precious() {
+        let kept = clipboard();
+        if set_clipboard(text) {
+            let sent = desktop::front() == window.handle && emit(&[key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
+            let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (wanted, had) = (flat(text), flat(&before));
+            let read = sent && desktop::wait_for(token, Duration::from_millis(1800), || value(&e).map(|v| flat(&v)).filter(|v| v.contains(&wanted) && *v != had))?.is_some();
+            // Programs read the clipboard a moment after the key.
+            sleep(Duration::from_millis(250));
+            set_clipboard(kept.as_deref().unwrap_or(""));
+            if !sent {
+                return Err(no("Another window came forward, so I didn't write anything.", "Go back to the field and ask again."));
+            }
+            return Ok((if field.trim().is_empty() { "the field".into() } else { field }, read));
+        }
+    }
     let mut done = 0;
     let units: Vec<char> = text.chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect();
     for piece in units.chunks(20) {

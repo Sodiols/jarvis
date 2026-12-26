@@ -2,14 +2,17 @@
 
 A personal assistant for Windows 11. You can talk to it or type. By default everything runs on this computer: a small AI model understands free speech and nothing is sent online. With your own Google key it can also hold a natural live conversation through Google.
 
-JARVIS lives over your desktop as a small **companion**. It shows what it is doing and writes longer answers above itself. It appears when JARVIS starts and stays until you hide it; under Screen in the settings it can also appear only when needed. Drag it where you like.
+JARVIS lives over your desktop as a small **companion**. It shows what it is doing and writes longer answers above itself. It appears when JARVIS starts and stays until you hide it; under Screen in the settings it can also appear only when needed. Drag it where you like. Under Look you can choose one of five characters, and make him small or let him follow your mouse.
 
 | Keys | What happens |
 |---|---|
 | `Ctrl+Alt+Space` | Talk, from any program |
 | `Ctrl+Alt+H` | Show the companion ready for typing, or hide it |
 | `Ctrl+Alt+J` | Open the command center: readings, history, memory and settings |
-| `Esc` | Stop reading aloud, or hide the companion |
+| `Ctrl+Alt+End` | Stop everything at once: talking, jobs, the mouse, recording and the camera |
+| `Esc` | Stop reading aloud, close a panel, or hide the companion |
+
+The first four can be changed under Keys.
 
 **To talk offline:** hold the **Hold to talk** button, or hold `Ctrl+Alt+Space` from anywhere, speak, and let go. Talking again interrupts it. The first time, allow the microphone.
 
@@ -34,7 +37,13 @@ These phrases work instantly, without the AI:
 | `type hello into the search box and press enter` | Types it, and reads the field back to check |
 | `press enter`, `scroll down`, `go back`, `refresh`, `close this tab`, `undo`, `save it` | Presses that key or shortcut |
 | `set the volume to 40`, `mute` | Changes the volume |
-| `keep that on screen`, `make it bigger`, `copy that code`, `close the explanation`, `hide JARVIS` | Controls the companion |
+| `keep that on screen`, `make it bigger`, `put it on the left`, `full screen`, `close all panels`, `show that again`, `hide JARVIS` | Moves and changes the floating panels |
+| `play some calm music` | Plays the first match on YouTube |
+| `what is this?`, `right-click this`, `drag the red square to the right` | Uses what your mouse points at, and the mouse itself |
+| `float this window`, `open react.dev in a panel` | Shows a live window or web page in a floating panel |
+| `what do my notes say about the launch?` | Answers from folders you choose under Knowledge, with sources |
+| `do this in the background: ...`, `pause the job`, `continue the job`, `how is the job going` | Does a long job while you do something else. Needs Google |
+| `hand control`, `air mode`, `turn off the camera` | Works with your hands in front of the camera. Switch it on under Hands first |
 | `stop everything` | Ends talking, recording, guiding and all running work |
 | `find files named invoice` | Searches names in your approved folders |
 | `remind me at 6 pm to upload` | Brings up the companion at that time, plus a Windows notification if you have those switched on. Also: `in 20 minutes`, `tomorrow at 9`, `on Friday evening` |
@@ -49,6 +58,16 @@ These phrases work instantly, without the AI:
 | `clear history` | Deletes finished activity, after you say yes |
 
 Answers are spoken and written; Settings, Voice can switch to only one of them. The **Stop everything** button cancels all work and refuses new requests until you resume, even after a restart. Closing the command center keeps JARVIS in the system tray; choose **Exit** there to quit. Reminders only fire while JARVIS is running; any it missed are shown the next time it starts.
+
+## With Google
+
+- **Explanations with drawings.** "Visually explain how a black hole works" opens a panel that draws it while he talks: flowcharts, mind maps, timelines, charts, graphs, sketches and models that turn. Ask for changes: "add another step", "make it simpler". Click a part to go deeper.
+- **Things without a name.** He finds buttons and icons by looking at the window, after you allow it, and asks when he can't tell what one does.
+- **Long jobs** across programs and tabs, with a plan you can watch. They wait while you use the mouse or keyboard.
+
+## With your hands
+
+Switch it on under Hands, then press Hands in the air. Hold Space and ask something: the answer hangs in front of you as panes. Pinch to move one, pull it apart with both hands to go deeper, throw it away, sweep both hands apart to clear everything. Clap for strings you can play. The camera picture never leaves this computer.
 
 Your data is in `%APPDATA%\com.sodiol.jarvis` (`jarvis.db`, `config.json` and `handovers`). Set `JARVIS_DATA_DIR` to use another folder.
 
