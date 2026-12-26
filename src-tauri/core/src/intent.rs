@@ -229,7 +229,9 @@ fn on_screen(text: &str) -> Option<Intent> {
         "what is on my screen" | "what's on my screen" | "what is on the screen" | "what's on the screen" | "look at my screen" | "look at the screen" | "read my screen" | "read the screen"
         | "explain what i am looking at" | "explain what i'm looking at" | "what am i looking at" | "look at my screen and help me" | "what does this error mean" | "explain this error"
         | "what application am i using" | "what app am i using" | "which app am i using" | "what is this error" | "explain this code" | "explain this page" | "summarize this page" | "summarise this page"
-        | "summarize this webpage" | "explain this article" | "summarize this article" | "read this page" | "explain my screen" | "which button should i click" => {
+        | "summarize this webpage" | "explain this article" | "summarize this article" | "read this page" | "explain my screen" | "which button should i click"
+        | "what is this" | "what's this" | "what is that" | "what's that" | "what is this here" | "what's this here" | "what am i pointing at" | "what does this do" | "what does this button do" | "what does this icon do" | "explain this"
+        | "explain this part" | "explain what i selected" | "explain the selected text" | "explain the selection" | "summarize this" | "summarise this" | "what did i select" | "translate this" => {
             return intent("screen.explain", json!({ "question": text }))
         }
         "start recording" | "start recording my screen" | "record my screen" | "record the screen" | "start recording the screen" | "start a screen recording" | "start screen recording" | "record my main monitor" => {
@@ -301,6 +303,21 @@ fn pressing(text: &str) -> Option<Intent> {
         "save it" | "save this" | "save the file" | "save this file" => return key("save"),
         "select all" | "select everything" => return key("select all"),
         _ => {}
+    }
+    let mouse = |how: &str, what: &str| Some(Intent { tool: "input.mouse", args: json!({ "how": how, "what": what }) });
+    for (phrases, how) in [(&["double click on", "double click", "double-click on", "double-click"][..], "double click"), (&["right click on", "right click", "right-click on", "right-click"], "right click"), (&["move the mouse to", "move the pointer to", "hover over"], "move")] {
+        if let Some(what) = after(text, phrases).filter(|w| w.split(' ').count() <= 10) {
+            return mouse(how, after(what, &["the"]).unwrap_or(what));
+        }
+    }
+    if let Some((what, to)) = after(text, &["drag the", "drag"]).and_then(|r| r.split_once(" to ").or_else(|| r.split_once(" onto "))) {
+        return Some(Intent { tool: "input.mouse", args: json!({ "how": "drag", "what": what.trim(), "to": to.trim().trim_start_matches("the ") }) });
+    }
+    if let Some(words) = after(text, &["select the text", "select the words", "select the word"]).filter(|w| !w.is_empty()) {
+        return Some(Intent { tool: "input.select", args: json!({ "text": words.trim_matches('"') }) });
+    }
+    if matches!(text.to_lowercase().as_str(), "click" | "click here" | "click this" | "click it" | "click that" | "click this one" | "press this" | "click there") {
+        return mouse("click", "this");
     }
     let (rest, on) = [(&["untick", "uncheck"][..], Some(false)), (&["tick", "check the box", "check the checkbox"], Some(true)), (&["click on", "click", "press the", "press", "tap on", "tap", "hit"], None)]
         .iter().find_map(|(phrases, on)| Some((after(text, phrases)?, *on)))?;
@@ -472,7 +489,7 @@ mod tests {
 
     #[test]
     fn refuses_to_guess() {
-        for text in ["", "open", "opening night", "forget everything", "delete C:\\", "delete 3", "delete everything", "done with this", "click it", "what type of file is this", "where is Dhaka", "show me where that example is", "what is an API", "explain how react works", "volume is too low today", "add task", "handover", "handover for", "status of", "জার্ভিস", "é", "remember"] {
+        for text in ["show me how a black hole works", "explain this with a diagram", "visually explain how a black hole works", "draw it again in a simpler way", "", "open", "opening night", "forget everything", "delete C:\\", "delete 3", "delete everything", "done with this", "what type of file is this", "where is Dhaka", "show me where that example is", "what is an API", "explain how react works", "volume is too low today", "add task", "handover", "handover for", "status of", "জার্ভিস", "é", "remember"] {
             assert_eq!(tool(text), None, "{text}");
         }
     }

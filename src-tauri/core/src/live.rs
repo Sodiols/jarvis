@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     io,
     net::TcpStream,
-    sync::mpsc::{Receiver, TryRecvError},
+    sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     time::{Duration, Instant},
 };
 use tungstenite::{stream::MaybeTlsStream, Error, Message, WebSocket};
@@ -23,11 +23,17 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(20);
 pub enum Input {
     /// 16-bit mono sound at 16 kHz.
     Sound(Vec<u8>),
+    /// Something the owner typed or pressed while talking.
+    Text(String),
+    /// News he should mention once nobody is speaking, such as a finished job.
+    Note(String),
     Stop,
 }
 
 pub enum Output<'a> {
     Listening,
+    /// The connection broke and is being made again.
+    Reconnecting,
     /// 16-bit mono sound at 24 kHz.
     Sound(Vec<u8>),
     /// The owner spoke over the answer, so stop playing it.
@@ -112,16 +118,50 @@ pub struct Setup {
     pub names: Vec<String>,
 }
 
+/// What outlives a single connection.
+struct Talk {
+    resume: Option<String>,
+    english: bool,
+    waiting: Vec<Waiting>,
+    notes: Vec<String>,
+    /// When Google last became ready. None until it has once.
+    ready: Option<Instant>,
+}
+
 pub fn talk(setup: &Setup, input: &Receiver<Input>, host: &dyn Host) -> End {
-    let mut resume: Option<String> = None;
-    let mut english = true;
+    /// How often a broken connection is made again before giving up.
+    const TRIES: u32 = 4;
+    let mut t = Talk { resume: None, english: true, waiting: vec![], notes: vec![], ready: None };
+    let mut tries = 0;
     loop {
-        match connection(setup, &mut resume, &mut english, input, host) {
+        let began = Instant::now();
+        match connection(setup, &mut t, input, host) {
             Ok(Next::PlainTranscript) => continue,
             // Google closes long connections on purpose; the conversation continues on a new one.
-            Ok(Next::Resume) if resume.is_some() => continue,
+            Ok(Next::Resume) if t.resume.is_some() => {}
             Ok(Next::Resume) => return End::Lost("Google closed it".into()),
+            Err(End::Lost(why)) if t.ready.is_some() => {
+                // A connection that had held for a while starts the count again.
+                tries = if t.ready.is_some_and(|at| at > began) && began.elapsed() > Duration::from_secs(20) { 1 } else { tries + 1 };
+                if tries > TRIES {
+                    return End::Lost(why);
+                }
+                host.output(Output::Reconnecting);
+                let until = Instant::now() + Duration::from_millis(400 * 2u64.pow(tries - 1));
+                while Instant::now() < until {
+                    match input.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                        Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => return End::Stopped,
+                        Ok(Input::Text(text) | Input::Note(text)) => t.notes.push(text),
+                        // Old sound would only be heard too late.
+                        Ok(Input::Sound(_)) | Err(RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            }
             Err(end) => return end,
+        }
+        // A new connection doesn't know the questions of the old one, so their answers go as news.
+        for w in &mut t.waiting {
+            w.told = true;
         }
     }
 }
@@ -134,7 +174,8 @@ enum Next {
 }
 
 /// Runs one connection.
-fn connection(setup: &Setup, resume: &mut Option<String>, english: &mut bool, input: &Receiver<Input>, host: &dyn Host) -> Result<Next, End> {
+fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn Host) -> Result<Next, End> {
+    let Talk { resume, english, waiting, notes, ready: since } = t;
     let (mut socket, _) = tungstenite::connect(format!("{}?key={}", setup.address, setup.key)).map_err(why)?;
     impatient(&mut socket).map_err(|e| End::Lost(e.to_string()))?;
     // Without a language, Google guesses one from the accent, and guessed Hindi for the owner's English.
@@ -153,13 +194,24 @@ fn connection(setup: &Setup, resume: &mut Option<String>, english: &mut bool, in
 
     let (mut ready, mut owner, mut jarvis) = (false, String::new(), String::new());
     let mut early: Vec<Vec<u8>> = vec![];
-    let mut waiting: Vec<Waiting> = vec![];
     let mut acted = false;
     let mut last_words = Instant::now();
     loop {
         loop {
             match input.try_recv() {
                 Ok(Input::Sound(pcm)) => early.push(pcm),
+                Ok(Input::Text(text)) if ready => {
+                    last_words = Instant::now();
+                    if !jarvis.is_empty() {
+                        host.output(Output::Interrupted);
+                    }
+                    owner = text.clone();
+                    jarvis.clear();
+                    acted = false;
+                    host.output(Output::Said { owner: &owner, jarvis: "" });
+                    send(&mut socket, json!({ "realtimeInput": { "text": text } }))?;
+                }
+                Ok(Input::Text(text) | Input::Note(text)) => notes.push(text),
                 Ok(Input::Stop) | Err(TryRecvError::Disconnected) => {
                     if !owner.is_empty() && !acted {
                         host.record(&owner, &jarvis);
@@ -176,14 +228,21 @@ fn connection(setup: &Setup, resume: &mut Option<String>, english: &mut bool, in
             for pcm in early.drain(..) {
                 send(&mut socket, json!({ "realtimeInput": { "audio": { "data": BASE64.encode(pcm), "mimeType": "audio/pcm;rate=16000" } } }))?;
             }
+            // Not while somebody is speaking: news can wait for the end of a sentence.
+            if owner.is_empty() && jarvis.is_empty() {
+                for note in notes.drain(..) {
+                    last_words = Instant::now();
+                    send(&mut socket, json!({ "realtimeInput": { "text": note } }))?;
+                }
+            }
         } else if last_words.elapsed() > READY_LIMIT {
             return Err(End::Lost("Google did not answer".into()));
         }
-        if last_words.elapsed() > QUIET {
+        if last_words.elapsed() > QUIET && waiting.is_empty() {
             let _ = socket.close(None);
             return Err(End::Quiet);
         }
-        report(&mut socket, &mut waiting, host)?;
+        report(&mut socket, waiting, host)?;
 
         let text = match socket.read() {
             Ok(Message::Text(t)) => t.to_string(),
@@ -203,6 +262,7 @@ fn connection(setup: &Setup, resume: &mut Option<String>, english: &mut bool, in
         let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
         if event.get("setupComplete").is_some() {
             ready = true;
+            *since = Some(Instant::now());
             // A resumed conversation already knows this.
             if resume.is_none() && !setup.before.is_empty() {
                 let turns: Vec<Value> = setup.before.iter().flat_map(|(asked, answered)| [json!({ "role": "user", "parts": [{ "text": asked }] }), json!({ "role": "model", "parts": [{ "text": answered }] })]).collect();

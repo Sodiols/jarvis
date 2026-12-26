@@ -3,12 +3,16 @@ import { api } from "./api.ts";
 
 type Event =
   | { kind: "listening" }
+  | { kind: "reconnecting" }
   | { kind: "interrupted" }
   | { kind: "said"; owner: string; jarvis: string }
   | { kind: "ended"; message: string | null; retry: boolean };
 
 export interface Handlers {
   listening: () => void;
+  reconnecting: () => void;
+  /** The words that can be heard by now. They arrive before their sound has been played. */
+  spoken: (words: string) => void;
   speaking: (on: boolean) => void;
   said: (owner: string, jarvis: string) => void;
   ended: (message: string | null, retry: boolean) => void;
@@ -49,6 +53,8 @@ class Voice {
     this.playing.clear();
     this.next = 0;
   }
+  /** Seconds of sound still to be played. */
+  get ahead() { return this.playing.size ? Math.max(0, this.next - this.context.currentTime) : 0; }
   get busy() { return this.playing.size > 0; }
   close() { this.drop(); void this.context.close(); }
 }
@@ -70,9 +76,12 @@ export async function goLive(on: Handlers): Promise<Call> {
   const meter = ears.createAnalyser();
   meter.fftSize = 512;
   let over = false;
+  const later = new Set<ReturnType<typeof setTimeout>>();
+  const forget = () => { later.forEach(clearTimeout); later.clear(); };
   const end = () => {
     if (over) return false;
     over = true;
+    forget();
     stream.getTracks().forEach((t) => t.stop());
     void ears.close();
     voice.close();
@@ -89,8 +98,13 @@ export async function goLive(on: Handlers): Promise<Call> {
       if (over) return;
       if (e instanceof ArrayBuffer) voice.play(e);
       else if (e.kind === "listening") on.listening();
-      else if (e.kind === "interrupted") voice.drop();
-      else if (e.kind === "said") on.said(e.owner, e.jarvis);
+      else if (e.kind === "reconnecting") { forget(); voice.drop(); on.reconnecting(); }
+      else if (e.kind === "interrupted") { forget(); voice.drop(); }
+      else if (e.kind === "said") {
+        on.said(e.owner, e.jarvis);
+        const timer = setTimeout(() => { later.delete(timer); on.spoken(e.jarvis); }, voice.ahead * 1000);
+        later.add(timer);
+      }
       else if (end()) on.ended(e.message, e.retry);
     };
     await api.liveStart(events);

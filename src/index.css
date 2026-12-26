@@ -155,9 +155,51 @@ html[data-companion] .sheet-body { max-height: 27rem; }
 .md th, .md td { padding: 0.35em 0.7em; border-bottom: 1px solid var(--color-line); text-align: left; vertical-align: top; overflow-wrap: normal; }
 .md th { color: var(--color-accent); font-weight: 600; }
 .md-math { overflow-x: auto; font-size: 1.15em; padding: 0.2em 0; }
-.md-diagram { width: 100%; font-size: 12px; }
-.md-diagram text { fill: var(--color-ink); }
-.md-diagram rect { fill: var(--color-surface); stroke: var(--color-accent); }
-.md-diagram .lane { stroke: var(--color-line); stroke-dasharray: 3 4; }
-.md-diagram .step line, .md-diagram .step path { fill: none; stroke: var(--color-accent); stroke-width: 1.5; }
+
+/* ---- Drawings ---- */
+[data-tone="accent"] { --tone: #69ddf5; --mark: #22a7c4; } [data-tone="warm"] { --tone: #f0a45a; --mark: #d9842b; } [data-tone="violet"] { --tone: #b3a5f5; --mark: #8f7bea; }
+[data-tone="gold"] { --tone: #d9c760; --mark: #a8962a; } [data-tone="pink"] { --tone: #ec8fcb; --mark: #d95fb0; } [data-tone="good"] { --tone: var(--color-ok); --mark: #2fa878; }
+[data-tone="bad"] { --tone: var(--color-bad); --mark: #d9525b; } [data-tone="dim"] { --tone: #40566b; --mark: #22384d; } [data-tone="plain"] { --tone: var(--color-ink); --mark: #b9c7d3; }
+.drawing { --tone: var(--color-accent); --mark: #22a7c4; position: relative; margin: 0.2em 0; user-select: none; }
+.drawing svg, .drawing canvas { display: block; width: 100%; height: auto; margin: 0 auto; touch-action: none; }
+.drawing canvas { max-width: 38rem; cursor: grab; }
+.drawing canvas:active { cursor: grabbing; }
+.drawing-wait { height: 3rem; }
+.drawing text { fill: var(--color-ink); }
+.d-node text { font-size: 12px; }
+.drawing .d-title { fill: var(--color-ink); font-size: 14px; font-weight: 600; text-align: center; }
+.drawing text[data-tone]:not([data-tone="plain"]) { fill: var(--tone); font-weight: 600; }
+.drawing text[data-quiet="true"] { fill: var(--color-muted); }
+.drawing svg > text:not(.d-title), .d-edge text { paint-order: stroke; stroke: #050d19; stroke-width: 4px; stroke-linejoin: round; }
+.drawing path { fill: none; stroke: var(--tone); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.drawing path[data-thin="true"] { stroke-width: 1; opacity: 0.45; }
+.drawing .d-dash { stroke-dasharray: 3 4; }
+.drawing .d-fill { fill: var(--mark); stroke: none; }
+.drawing :is(circle, rect)[data-fill="true"] { fill: color-mix(in srgb, var(--mark) 34%, #050d19); stroke: var(--tone); stroke-width: 1.3; }
+.drawing :is(circle, rect)[data-fill="false"] { fill: none; stroke: var(--tone); stroke-width: 2; }
+/* Marks that carry a value are solid, with a gap of background around them. */
+.drawing[data-kind="chart"] :is(circle, rect), .drawing[data-kind="plot"] :is(circle, rect), .drawing[data-kind="timeline"] circle { fill: var(--mark); stroke: #050d19; stroke-width: 2; }
+.drawing:is([data-kind="chart"], [data-kind="plot"]) .d-draw:not([data-thin]) { stroke: var(--mark); stroke-width: 2; }
+.d-node { cursor: grab; }
+.d-node :is(rect, path) { fill: color-mix(in srgb, var(--mark) 20%, #050d19); stroke: var(--tone); stroke-width: 1.3; transition: fill 0.25s, stroke-width 0.25s; }
+.d-node:hover :is(rect, path), .d-node:focus-visible :is(rect, path) { fill: color-mix(in srgb, var(--mark) 38%, #050d19); }
+.d-node[data-shape="round"] text { font-weight: 600; }
+.drawing [data-said] :is(rect, path), .drawing :is(circle, rect)[data-said] { fill: color-mix(in srgb, var(--mark) 60%, #050d19); stroke-width: 2.6; }
+.drawing text[data-said] { fill: #fff; }
+.drawing [data-ask] { cursor: help; }
+.d-edge path { stroke: color-mix(in srgb, var(--tone) 75%, #050d19); }
+.d-edge text { fill: #b9c7d3; font-size: 11px; }
+.d-group rect { fill: #0a162680; stroke: var(--color-line); }
+.d-group text { fill: var(--color-muted); font-size: 11px; }
+.d-in { animation: d-in 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
+.d-draw { stroke-dasharray: 1; animation: d-draw 0.45s ease-out backwards; }
+@keyframes d-in { from { opacity: 0; } }
+@keyframes d-draw { from { stroke-dashoffset: 1; } }
+.d-tip { position: absolute; translate: -50% calc(-100% - 12px); padding: 0.25rem 0.6rem; border: 1px solid var(--color-edge); border-radius: 5px; background: #071425; font-size: 12px; white-space: nowrap; pointer-events: none; }
+.drawing figcaption { display: flex; justify-content: center; gap: 0.3rem; min-height: 1.6rem; opacity: 0; transition: opacity 0.2s; }
+.drawing:hover figcaption, .drawing:focus-within figcaption { opacity: 1; }
+.drawing figcaption button { min-width: 1.7rem; padding: 0 0.5rem; border-radius: 4px; color: var(--color-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.drawing figcaption button:hover:not(:disabled) { color: var(--color-ink); background: var(--color-surface); }
+.drawing figcaption button:disabled { opacity: 0.3; }
+[data-motion="off"] .drawing * { animation: none !important; }
 .sources { margin-top: 0.9rem; padding-top: 0.6rem; border-top: 1px solid var(--color-line); font-size: 0.9em; }

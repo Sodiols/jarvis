@@ -214,7 +214,7 @@ impl Store {
     pub fn conversation(&self, since: i64, limit: u32, for_google: bool) -> Res<Vec<(String, String)>> {
         let db = self.db();
         let known = if for_google {
-            "AND (tool IN ('app.open','web.search','web.open','web.research','screen.point','record.start','record.stop') OR (tool='chat' AND json_extract(data,'$.by')='google'))"
+            "AND (tool IN ('app.open','web.search','web.open','web.research','screen.point','record.start','record.stop','answer.show') OR (tool='chat' AND json_extract(data,'$.by')='google'))"
         } else { "" };
         let mut q = db.prepare(&format!(
             "SELECT request, COALESCE(result,error) FROM tasks WHERE completed_at>=?1 AND COALESCE(result,error) IS NOT NULL

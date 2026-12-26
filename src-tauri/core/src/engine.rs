@@ -436,6 +436,15 @@ impl Engine {
         lock(&self.conversation).as_ref().is_some_and(|way_in| way_in.send(Input::Sound(pcm)).is_ok())
     }
 
+    /// Passes typed words to the live conversation. Returns false when there is none.
+    pub fn live_text(&self, text: &str) -> Result<bool, String> {
+        if intent::looks_secret(text) {
+            return Err("That looks like it contains a password or key, so I did not send it.".into());
+        }
+        let text: String = text.trim().chars().take(MAX_REQUEST).collect();
+        Ok(!text.is_empty() && lock(&self.conversation).as_ref().is_some_and(|way_in| way_in.send(Input::Text(text)).is_ok()))
+    }
+
     /// Starts a live conversation with Google. `show` receives its events and `ended` the reason it stopped.
     pub fn go_live(
         self: &Arc<Self>,

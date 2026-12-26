@@ -13,6 +13,7 @@ pub mod record;
 pub mod resources;
 pub mod screen;
 pub mod secrets;
+pub mod sight;
 pub mod store;
 pub mod tools;
 pub mod weather;

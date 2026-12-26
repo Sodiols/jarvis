@@ -14,11 +14,13 @@ export interface VoiceState {
   level: number;
   speaking: boolean;
   captions: { owner: string; jarvis: string };
+  /** What he has said aloud so far, as heard. Parts of a drawing light up with it. */
+  spoken: string;
   /** Google's voice can't be used until its allowance or key is sorted out. */
   googleDown: boolean;
   sending: boolean;
 }
-export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, googleDown: false, sending: false };
+export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, spoken: "", googleDown: false, sending: false };
 
 interface Needs {
   config?: Config;
@@ -50,7 +52,7 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
 
   const say = useCallback((words: string) => {
     if (!words.trim()) return;
-    void speak(words, (speaking) => set({ speaking })).then((spoken) => { if (!spoken) problem("Windows has no English voice installed, so answers can't be read aloud."); });
+    void speak(words, (speaking) => set(speaking ? { speaking } : { speaking, spoken: "" }), (spoken) => set({ spoken })).then((spoken) => { if (!spoken) problem("Windows has no English voice installed, so answers can't be read aloud."); });
   }, [problem, set]);
 
   // Reads out what the owner asked for since this window opened. Google speaks for itself, and steps are only part of an answer.
@@ -86,8 +88,14 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
     return ok;
   }, [attempt, accepted, set]);
 
-  // Talking through Google: one press starts it, another ends it, and the microphone stays on in between.
   const call = useRef<Call | null>(null);
+  /** Words that belong to the conversation: into it while talking, and as a typed request otherwise. */
+  const tell = useCallback(async (words: string) => {
+    if (call.current && (await api.liveText(words).catch(() => false))) return true;
+    return send(words);
+  }, [send]);
+
+  // Talking through Google: one press starts it, another ends it, and the microphone stays on in between.
   useEffect(() => {
     if (mic !== "live") return;
     const timer = setInterval(() => set({ level: call.current?.level() ?? 0 }), 90);
@@ -102,7 +110,9 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
       try {
         call.current = await goLive({
           listening: () => set({ mic: "live" }),
+          reconnecting: () => set({ mic: "connecting" }),
           speaking: (speaking) => set({ speaking }),
+          spoken: (spoken) => set({ spoken }),
           said: (owner, jarvis) => set({ captions: { owner, jarvis } }),
           ended: (message, retry) => {
             call.current = null;
@@ -149,5 +159,5 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
   /** Ends all sound at once: what is being said, heard and recorded from the microphone. */
   const quiet = useCallback(() => { hush(); talk.current(false); call.current?.stop(); set({ speaking: false }); }, [set]);
 
-  return { ...state, google, talk, say, send, quiet, attempt, retryGoogle: useCallback(() => set({ googleDown: false }), [set]) };
+  return { ...state, google, talk, say, send, tell, quiet, attempt, retryGoogle: useCallback(() => set({ googleDown: false }), [set]) };
 }

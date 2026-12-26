@@ -477,7 +477,7 @@ try {
   await say("Explain what an API is.");
   await line("How it works");
   await until("the formula", () => small.js(`!!document.querySelector('[data-testid=answer] math')`));
-  assert(await small.js(`!!document.querySelector('.md-diagram') && !!document.querySelector('.md td') && !!document.querySelector('.c-word') && !document.querySelector('.md script')`));
+  assert(await small.js(`!!document.querySelector('.drawing svg') && !!document.querySelector('.md td') && !!document.querySelector('.c-word') && !document.querySelector('.md script')`));
   await until("him to read the opening aloud", () => small.js("speechSynthesis.speaking"));
   await sleep(600);
   const open = box();

@@ -14,7 +14,7 @@ function installed(): Promise<SpeechSynthesisVoice[]> {
 }
 
 /** Reads text aloud after anything already being read. Only voices installed in Windows are used: online ones would send the text away. */
-export async function speak(text: string, onChange: (speaking: boolean) => void): Promise<boolean> {
+export async function speak(text: string, onChange: (speaking: boolean) => void, onWord?: (soFar: string) => void): Promise<boolean> {
   const mine = turn;
   const local = (await installed()).filter((v) => v.localService);
   if (mine !== turn) return true;
@@ -23,6 +23,7 @@ export async function speak(text: string, onChange: (speaking: boolean) => void)
   const words = new SpeechSynthesisUtterance(text);
   words.voice = voice;
   words.onstart = () => onChange(true);
+  words.onboundary = (e) => onWord?.(text.slice(0, e.charIndex + (e.charLength || 0)));
   words.onend = words.onerror = () => { if (!speechSynthesis.pending) onChange(false); };
   speechSynthesis.speak(words);
   return true;

@@ -171,6 +171,176 @@ unsafe fn click(window: &Window, e: &IUIAutomationElement) -> Result<(), Fail> {
     if sent == 2 { Ok(()) } else { Err(no("Windows blocked the click.", "The program may be running as administrator. Click it yourself.")) }
 }
 
+/// What to do with the mouse.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum How {
+    Move,
+    Click,
+    Double,
+    Right,
+    Drag,
+    /// Down and across, in steps of the wheel.
+    Scroll(i32, i32),
+}
+
+impl How {
+    pub fn read(name: &str) -> Option<How> {
+        Some(match name.trim().to_lowercase().replace(['-', '_'], " ").as_str() {
+            "move" | "hover" => How::Move,
+            "click" | "left click" | "press" => How::Click,
+            "double click" | "double" => How::Double,
+            "right click" | "right" => How::Right,
+            "drag" => How::Drag,
+            "scroll down" | "scroll" => How::Scroll(1, 0),
+            "scroll up" => How::Scroll(-1, 0),
+            "scroll right" => How::Scroll(0, 1),
+            "scroll left" => How::Scroll(0, -1),
+            _ => return None,
+        })
+    }
+}
+
+fn wheel(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, ..Default::default() } } }
+}
+
+/// When JARVIS last pressed or moved something, on Windows' own clock.
+static LAST_OURS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn emit(inputs: &[INPUT]) -> bool {
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) } as usize == inputs.len();
+    LAST_OURS.store(unsafe { windows::Win32::System::SystemInformation::GetTickCount() }, std::sync::atomic::Ordering::SeqCst);
+    sent
+}
+
+/// How long ago the owner used the mouse or keyboard, when that was after JARVIS did.
+pub fn owner_active() -> Option<Duration> {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        GetLastInputInfo(&mut last).as_bool().then_some(())?;
+        let ours = LAST_OURS.load(std::sync::atomic::Ordering::SeqCst);
+        // The clock starts again after 49 days, so differences wrap.
+        let after = last.dwTime.wrapping_sub(ours) as i32;
+        (ours == 0 || after > 120).then(|| Duration::from_millis(u64::from(windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(last.dwTime))))
+    }
+}
+
+/// The mouse at a point, in real pixels. The pointer goes back afterwards, except after moving or dragging it.
+pub fn mouse(window: &Window, at: POINT, how: &How, to: Option<POINT>, steps: i32, token: &Token) -> Result<(), Fail> {
+    let _pixels = Pixels::real();
+    ready(window)?;
+    let clear = |p: POINT| unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) } == HWND(window.handle as *mut _);
+    if ![Some(at), to].into_iter().flatten().all(clear) {
+        return Err(no("Something else is covering it.", "Move that out of the way and ask again."));
+    }
+    hands_off(token)?;
+    let mut before = POINT::default();
+    let glide = |from: POINT, to: POINT, parts: i32| -> Result<(), Fail> {
+        // In steps, because programs only notice a drag that passes through the places in between.
+        for i in 1..=parts {
+            token.check()?;
+            let part = |a: i32, b: i32| a + (b - a) * i / parts;
+            unsafe { SetCursorPos(part(from.x, to.x), part(from.y, to.y)) }.map_err(oops)?;
+            emit(&[wheel(MOUSEEVENTF_MOVE, 0)]);
+            sleep(Duration::from_millis(12));
+        }
+        Ok(())
+    };
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+    }
+    glide(before, at, 8)?;
+    let (down, up) = (wheel(MOUSEEVENTF_LEFTDOWN, 0), wheel(MOUSEEVENTF_LEFTUP, 0));
+    let sent = match how {
+        How::Move => true,
+        How::Click => emit(&[down, up]),
+        How::Double => emit(&[down, up]) && emit(&[down, up]),
+        How::Right => emit(&[wheel(MOUSEEVENTF_RIGHTDOWN, 0), wheel(MOUSEEVENTF_RIGHTUP, 0)]),
+        How::Drag => {
+            let to = to.ok_or_else(|| no("I don't know where to drag it.", "Say where it should go."))?;
+            let took = emit(&[down]);
+            sleep(Duration::from_millis(90));
+            // Whatever happens on the way, the button must not stay down.
+            let went = glide(at, to, 24);
+            sleep(Duration::from_millis(120));
+            let left = emit(&[up]);
+            went?;
+            took && left
+        }
+        How::Scroll(y, x) => {
+            let mut all = true;
+            for _ in 0..steps {
+                token.check()?;
+                all &= if *y != 0 { emit(&[wheel(MOUSEEVENTF_WHEEL, -y * 120)]) } else { emit(&[wheel(MOUSEEVENTF_HWHEEL, x * 120)]) };
+                sleep(Duration::from_millis(28));
+            }
+            all
+        }
+    };
+    if !matches!(how, How::Move | How::Drag) {
+        sleep(Duration::from_millis(70));
+        let _ = unsafe { SetCursorPos(before.x, before.y) };
+        LAST_OURS.store(unsafe { windows::Win32::System::SystemInformation::GetTickCount() }, std::sync::atomic::Ordering::SeqCst);
+    }
+    if sent { Ok(()) } else { Err(no("Windows blocked the mouse.", "The program may be running as administrator. Do that step yourself.")) }
+}
+
+/// The text on the clipboard. Only read when the owner asks to paste.
+pub fn clipboard() -> Option<String> {
+    use windows::Win32::System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, Memory::{GlobalLock, GlobalSize, GlobalUnlock}};
+    const UNICODE_TEXT: u32 = 13;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let words = GetClipboardData(UNICODE_TEXT).ok().and_then(|h| {
+            let memory = windows::Win32::Foundation::HGLOBAL(h.0);
+            let from = GlobalLock(memory).cast::<u16>();
+            if from.is_null() {
+                return None;
+            }
+            let all = std::slice::from_raw_parts(from, GlobalSize(memory) / 2);
+            let text = String::from_utf16_lossy(&all[..all.iter().position(|c| *c == 0).unwrap_or(all.len())]);
+            let _ = GlobalUnlock(memory);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        words.filter(|w| !w.trim().is_empty())
+    }
+}
+
+/// Selects words that a program shows, and returns what is selected afterwards.
+pub fn select_text(window: &Window, words: &str, token: &Token) -> Result<String, Fail> {
+    let _pixels = Pixels::real();
+    let _com = Com::start(COINIT_MULTITHREADED);
+    ready(window)?;
+    let missing = || no(format!("I can't find those words in {}, or it doesn't let me select them.", screen::program_name(window)), "Select them yourself, then ask me again.");
+    unsafe {
+        let automation = screen::automation().map_err(oops)?;
+        let root = automation.ElementFromHandle(HWND(window.handle as *mut _)).map_err(oops)?;
+        let kinds = [UIA_DocumentControlTypeId, UIA_EditControlTypeId].map(|k| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &k.0.into()));
+        let [Ok(page), Ok(field)] = kinds else { return Err(missing()) };
+        let either = automation.CreateOrCondition(&page, &field).map_err(oops)?;
+        let places = root.FindAll(TreeScope_Descendants, &either).map_err(oops)?;
+        for e in focused().into_iter().chain((0..places.Length().unwrap_or(0).min(40)).filter_map(|i| places.GetElement(i).ok())) {
+            token.check()?;
+            if e.CurrentIsPassword().is_ok_and(|p| p.as_bool()) || in_terminal(&e) {
+                continue;
+            }
+            let Ok(text) = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) else { continue };
+            let Ok(range) = text.DocumentRange().and_then(|d| d.FindText(&words.into(), false, true)) else { continue };
+            if range.Select().is_err() {
+                continue;
+            }
+            let _ = range.ScrollIntoView(true);
+            sleep(Duration::from_millis(80));
+            let now = text.GetSelection().and_then(|s| s.GetElement(0)).and_then(|r| r.GetText(4000)).map(|t| t.to_string()).unwrap_or_default();
+            if now.trim().eq_ignore_ascii_case(words.trim()) {
+                return Ok(now);
+            }
+        }
+    }
+    Err(missing())
+}
+
 fn key(code: VIRTUAL_KEY, up: bool) -> INPUT {
     // Arrows, Home, Page Down and the like share numbers with the number pad and need this mark.
     let extended = matches!(code, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE);
@@ -196,7 +366,7 @@ const KEYS: &[(&str, &[VIRTUAL_KEY], bool)] = &[
     ("enter", &[VK_RETURN], false), ("escape", &[VK_ESCAPE], false), ("tab", &[VK_TAB], false), ("backspace", &[VK_BACK], false), ("space", &[VK_SPACE], false),
     ("up", &[VK_UP], false), ("down", &[VK_DOWN], false), ("left", &[VK_LEFT], false), ("right", &[VK_RIGHT], false),
     ("page down", &[VK_NEXT], false), ("page up", &[VK_PRIOR], false), ("home", &[VK_HOME], false), ("end", &[VK_END], false),
-    ("copy", &[VK_CONTROL, VK_C], false), ("undo", &[VK_CONTROL, VK_Z], false), ("redo", &[VK_CONTROL, VK_Y], false), ("select all", &[VK_CONTROL, VK_A], false), ("save", &[VK_CONTROL, VK_S], false), ("find", &[VK_CONTROL, VK_F], false),
+    ("copy", &[VK_CONTROL, VK_C], false), ("paste", &[VK_CONTROL, VK_V], false), ("undo", &[VK_CONTROL, VK_Z], false), ("redo", &[VK_CONTROL, VK_Y], false), ("select all", &[VK_CONTROL, VK_A], false), ("save", &[VK_CONTROL, VK_S], false), ("find", &[VK_CONTROL, VK_F], false),
     ("new tab", &[VK_CONTROL, VK_T], true), ("close tab", &[VK_CONTROL, VK_W], true), ("next tab", &[VK_CONTROL, VK_TAB], true), ("previous tab", &[VK_CONTROL, VK_SHIFT, VK_TAB], true), ("reopen tab", &[VK_CONTROL, VK_SHIFT, VK_T], true),
     ("back", &[VK_MENU, VK_LEFT], true), ("forward", &[VK_MENU, VK_RIGHT], true), ("refresh", &[VK_F5], true),
 ];
@@ -221,9 +391,12 @@ pub fn press_key(window: &Window, name: &str, token: &Token) -> Result<(), Fail>
     if focused().is_some_and(|e| in_terminal(&e)) {
         return Err(no("The keyboard is in a terminal, and I never press keys there.", "Click somewhere else in the window first."));
     }
+    if name == "paste" && focused().is_some_and(|e| unsafe { e.CurrentIsPassword() }.is_ok_and(|p| p.as_bool())) {
+        return Err(no("That is a password field, and I never fill those in.", "Paste it yourself."));
+    }
     hands_off(token)?;
     let all: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).chain(keys.iter().rev().map(|k| key(*k, true))).collect();
-    if unsafe { SendInput(&all, size_of::<INPUT>() as i32) } as usize == all.len() { Ok(()) } else { Err(no("Windows blocked the key.", "The program may be running as administrator. Press it yourself.")) }
+    if emit(&all) { Ok(()) } else { Err(no("Windows blocked the key.", "The program may be running as administrator. Press it yourself.")) }
 }
 
 fn focused() -> Option<IUIAutomationElement> {
@@ -326,7 +499,7 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
                 c => keys.extend(c.encode_utf16(&mut [0; 2]).iter().flat_map(|u| [letter(*u, false), letter(*u, true)])),
             }
         }
-        if unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } as usize != keys.len() {
+        if !emit(&keys) {
             return Err(no(format!("Windows blocked the typing after {done} letters."), "The program may be running as administrator. Type it yourself."));
         }
         done += piece.len();
@@ -396,7 +569,7 @@ mod tests {
     #[test]
     fn only_listed_keys_can_be_pressed() {
         assert!(knows_key("enter") && knows_key("new tab"));
-        for bad in ["win+r", "ctrl+alt+delete", "alt+f4", "delete", "windows", "paste"] {
+        for bad in ["win+r", "ctrl+alt+delete", "alt+f4", "delete", "windows"] {
             assert!(!knows_key(bad), "{bad}");
         }
     }

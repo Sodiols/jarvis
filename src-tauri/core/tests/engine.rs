@@ -504,6 +504,7 @@ fn talks_through_google_without_giving_it_control() {
     let show = move |o: Output| {
         let _ = seen_tx.send(match o {
             Output::Listening => "listening".to_string(),
+            Output::Reconnecting => "reconnecting".into(),
             Output::Sound(s) => format!("sound {s:?}"),
             Output::Interrupted => "interrupted".into(),
             Output::Said { owner, jarvis } => format!("{owner} | {jarvis}"),
@@ -610,6 +611,55 @@ fn a_long_conversation_survives_google_reconnecting_and_stops_when_paused() {
     // Ended before Google was ready: it must stop at once, not wait for an answer.
     way_in.send(jarvis_core::live::Input::Stop).unwrap();
     assert_eq!(talk.join().unwrap(), End::Stopped);
+}
+
+#[test]
+fn a_broken_connection_is_made_again_and_news_waits_for_silence() {
+    use jarvis_core::live::{End, Input, Output};
+    use serde_json::json;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let setup = jarvis_core::live::Setup {
+        address: format!("ws://{}/live", server.local_addr().unwrap()),
+        key: "x".into(), rules: String::new(), voice: "Charon".into(), actions: json!([]), before: vec![], names: vec![],
+    };
+    struct Watch(Mutex<mpsc::Sender<&'static str>>);
+    impl jarvis_core::live::Host for Watch {
+        fn output(&self, o: Output) {
+            let _ = self.0.lock().unwrap().send(match o { Output::Listening => "listening", Output::Reconnecting => "reconnecting", Output::Interrupted => "interrupted", _ => "other" });
+        }
+        fn act(&self, _: &str, _: &serde_json::Value, _: &str) -> Result<i64, String> { Ok(7) }
+        fn outcome(&self, _: i64) -> Option<(String, bool)> { None }
+        fn record(&self, _: &str, _: &str) {}
+    }
+    let (way_in, input) = mpsc::channel();
+    let (tx, seen) = mpsc::channel();
+    let talk = std::thread::spawn(move || jarvis_core::live::talk(&setup, &input, &Watch(Mutex::new(tx))));
+    let mut first = tungstenite::accept(server.accept().unwrap().0).unwrap();
+    next(&mut first);
+    tell(&mut first, json!({"setupComplete": {}}));
+    tell(&mut first, json!({"sessionResumptionUpdate": {"resumable": true, "newHandle": "carry-on"}}));
+    // He is in the middle of a sentence, so the news has to wait; what the owner types does not.
+    tell(&mut first, json!({"serverContent": {"outputTranscription": {"text": "Well, "}}}));
+    std::thread::sleep(Duration::from_millis(150));
+    way_in.send(Input::Note("[JARVIS] Job 3 is finished.".into())).unwrap();
+    way_in.send(Input::Text("explain the red part".into())).unwrap();
+    assert_eq!(next(&mut first)["realtimeInput"]["text"], "explain the red part");
+    tell(&mut first, json!({"serverContent": {"turnComplete": true}}));
+    assert_eq!(next(&mut first)["realtimeInput"]["text"], "[JARVIS] Job 3 is finished.");
+    // The internet fails: no goodbye, just gone.
+    drop(first);
+    let mut second = tungstenite::accept(server.accept().unwrap().0).unwrap();
+    assert_eq!(next(&mut second)["setup"]["sessionResumption"]["handle"], "carry-on");
+    tell(&mut second, json!({"setupComplete": {}}));
+    std::thread::sleep(Duration::from_millis(100));
+    drop(second);
+    drop(server);
+    // Nobody answers any more, so after a few tries it says so instead of trying for ever.
+    let began = Instant::now();
+    assert!(matches!(talk.join().unwrap(), End::Lost(_)));
+    assert!(began.elapsed() < Duration::from_secs(45));
+    let seen: Vec<_> = seen.try_iter().filter(|s| *s != "other").collect();
+    assert_eq!(seen[..5], ["listening", "interrupted", "reconnecting", "listening", "reconnecting"], "{seen:?}");
 }
 
 /// A pretend Google for typed requests: answers each request with the next of these, and keeps what it was sent.
@@ -961,6 +1011,123 @@ fn presses_and_types_in_a_real_window() {
         assert_eq!(settle(id).status, Status::Completed);
         assert_eq!(asked.lock().unwrap().len(), 8);
         rig.engine.set_google_key(None).unwrap();
+    }));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = rig.engine.set_google_key(None);
+    if let Err(e) = result { std::panic::resume_unwind(e) }
+}
+
+/// The mouse in a program that draws everything itself, like a video editor: add `-- --ignored mouse --nocapture`.
+#[test]
+#[ignore = "opens a window and moves the mouse for a few seconds"]
+fn the_mouse_works_on_things_without_names() {
+    use jarvis_core::{desktop, screen};
+    use serde_json::json;
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let source = r#"
+using System; using System.Windows.Forms; using System.Drawing;
+public class Board : Panel { public Board() { SetStyle(ControlStyles.Selectable | ControlStyles.StandardDoubleClick | ControlStyles.StandardClick, true); DoubleBuffered = true; } }
+public class P : Form {
+  [STAThread] public static void Main() { Application.Run(new P()); }
+  Point red = new Point(60, 60); bool held, twice; int scrolled;
+  P() {
+    Text = "JARVIS drawing board"; ClientSize = new Size(520, 400); StartPosition = FormStartPosition.CenterScreen; TopMost = true;
+    var log = new Label { Name = "log", Text = "nothing yet", Location = new Point(10, 370), Size = new Size(500, 20) };
+    var b = new Board { Location = new Point(10, 10), Size = new Size(500, 350), BackColor = Color.White };
+    Action<string> say = t => { log.Text = t; };
+    b.Paint += (s, e) => { e.Graphics.FillRectangle(Brushes.Red, red.X, red.Y, 40, 40); e.Graphics.FillEllipse(Brushes.Green, 380, 250, 60, 60); };
+    b.MouseDown += (s, e) => { b.Focus(); held = e.Button == MouseButtons.Left && new Rectangle(red, new Size(40, 40)).Contains(e.Location); };
+    b.MouseMove += (s, e) => { if (held) { red = new Point(e.X - 20, e.Y - 20); b.Invalidate(); } };
+    b.MouseUp += (s, e) => { var at = new Rectangle(380, 250, 60, 60).Contains(e.Location) ? "green" : new Rectangle(red, new Size(40, 40)).Contains(e.Location) ? "red" : "empty";
+      say((e.Button == MouseButtons.Right ? "right " : twice ? "double " : red.X > 300 ? "dropped " : "click ") + at); held = twice = false; };
+    b.MouseDoubleClick += (s, e) => { twice = true; };
+    MouseWheel += (s, e) => { scrolled += e.Delta / 120; say("scrolled " + scrolled); };
+    Controls.Add(b); Controls.Add(log);
+  }
+}"#;
+    fs::write(rig.dir.join("b.cs"), source).unwrap();
+    let exe = rig.dir.join("board.exe");
+    let made = std::process::Command::new(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe").args(["/nologo", "/target:winexe"]).arg(format!("/out:{}", exe.display())).arg(rig.dir.join("b.cs")).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+    let mut child = std::process::Command::new(exe).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let window = loop {
+        if let Some(w) = desktop::windows().into_iter().find(|w| w.title == "JARVIS drawing board") { break w }
+        assert!(Instant::now() < end, "the board never came up");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _pixels = screen::Pixels::real();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::sleep(Duration::from_millis(400));
+        let log = || screen::controls(&window).unwrap().into_iter().find(|c| c.kind == "text").unwrap();
+        // The board starts 360 above the words under it, so its place follows from theirs, whatever the scaling.
+        let (at, frame) = (log().rect, desktop::place(window.handle).unwrap());
+        let scale = f64::from(at.right - at.left) / 500.0;
+        let thousandths = |x: f64, y: f64, w: f64, h: f64| {
+            let (l, t) = (f64::from(at.left) + x * scale, f64::from(at.top) + (y - 360.0) * scale);
+            let (fw, fh) = (f64::from(frame.right - frame.left), f64::from(frame.bottom - frame.top));
+            let part = |v: f64, from: i32, size: f64| ((v - f64::from(from)) / size * 1000.0).round();
+            json!([part(t, frame.top, fh), part(l, frame.left, fw), part(t + h * scale, frame.top, fh), part(l + w * scale, frame.left, fw)])
+        };
+        let sees = |b: serde_json::Value, name: &str, sure: bool| says(json!([{"text": json!({"found": true, "box": b, "name": name, "sure": sure}).to_string()}]));
+        let asked = typed_google(vec![
+            sees(thousandths(60.0, 60.0, 40.0, 40.0), "a red square", true),
+            sees(thousandths(380.0, 250.0, 60.0, 60.0), "a green circle", true),
+            sees(thousandths(380.0, 250.0, 60.0, 60.0), "a green circle", false),
+            sees(thousandths(60.0, 60.0, 40.0, 40.0), "a red square", true), sees(thousandths(380.0, 60.0, 40.0, 40.0), "the empty place at the right", true),
+            says(json!([{"text": "{\"found\": false}"}])),
+        ]);
+        rig.engine.set_google_key(Some("pretend-key-000000000006")).unwrap();
+        let settle = |id: i64| {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                let t = rig.engine.tasks().unwrap().into_iter().find(|t| t.id == id).unwrap();
+                if t.status.finished() || t.status == Status::AwaitingApproval { break t }
+                assert!(Instant::now() < end, "{t:?}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let run = |text: &str| {
+            desktop::focus(&window);
+            let began = Instant::now();
+            let t = settle(rig.engine.submit(text).unwrap().id);
+            std::thread::sleep(Duration::from_millis(60));
+            println!("{:?} {:.1}s {text}: {} [{}] -> {}", t.status, began.elapsed().as_secs_f32(), t.result.clone().or(t.error.clone()).unwrap_or_default(), t.evidence.clone().unwrap_or_default(), log().name);
+            t
+        };
+        // The first look at the window by Google needs a yes.
+        let t = run("click the red square");
+        assert_eq!((t.status, t.args["may_look"].as_bool()), (Status::AwaitingApproval, Some(true)), "{t:?}");
+        assert_eq!(asked.lock().unwrap().len(), 0, "nothing was shown before the yes");
+        rig.engine.decide(t.id, true).unwrap();
+        let t = settle(t.id);
+        assert_eq!((t.status, log().name.as_str()), (Status::Completed, "click red"), "{t:?}");
+        assert_eq!(run("double click the green circle").status, Status::Completed);
+        assert_eq!(log().name, "double green");
+        // Not sure what it does, so it is marked and asked about, and the yes covers exactly that place.
+        let t = run("click the round thing");
+        assert_eq!((t.status, t.args["unsure"].as_bool()), (Status::AwaitingApproval, Some(true)), "{t:?}");
+        rig.engine.decide(t.id, true).unwrap();
+        assert_eq!((settle(t.id).status, log().name.as_str()), (Status::Completed, "click green"));
+        // Dragging, with the place to drop it found the same way.
+        let t = run("drag the red square to the right");
+        assert_eq!((t.status, log().name.as_str()), (Status::Completed, "dropped red"), "{t:?}");
+        assert!(t.evidence.unwrap().contains("different"));
+        // The pointer is where the drag ended, so "this" is the square.
+        let t = run("right click this");
+        assert_eq!((t.status, log().name.as_str()), (Status::Completed, "right red"), "{t:?}");
+        let t = run("click the unicorn");
+        assert_eq!(t.status, Status::Failed);
+        assert_eq!(asked.lock().unwrap().len(), 6);
+        assert!(asked.lock().unwrap()[0].1.to_string().contains("image/jpeg"));
+        rig.engine.set_google_key(None).unwrap();
+        // What happened to a place after the owner's yes is noticed.
+        let t = run("click this");
+        assert_eq!(t.status, Status::AwaitingApproval, "without a name nobody can say what it does");
+        rig.engine.decide(t.id, false).unwrap();
+        assert_eq!(run("click this").status, Status::AwaitingApproval);
     }));
     let _ = child.kill();
     let _ = child.wait();

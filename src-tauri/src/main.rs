@@ -150,6 +150,7 @@ fn live_start(app: State<App>, events: Channel<InvokeResponseBody>) -> Result<()
             Output::Sound(pcm) => {
                 let _ = events.send(InvokeResponseBody::Raw(pcm));
             }
+            Output::Reconnecting => send(&events, json!({ "kind": "reconnecting" })),
             Output::Listening => send(&events, json!({ "kind": "listening" })),
             Output::Interrupted => send(&events, json!({ "kind": "interrupted" })),
             Output::Said { owner, jarvis } => send(&events, json!({ "kind": "said", "owner": owner, "jarvis": jarvis })),
@@ -165,6 +166,11 @@ fn live_start(app: State<App>, events: Channel<InvokeResponseBody>) -> Result<()
 fn live_sound(app: State<App>, request: tauri::ipc::Request) -> Result<bool, String> {
     let InvokeBody::Raw(pcm) = request.body() else { return Err("The sound did not arrive.".into()) };
     Ok(app.engine()?.live_sound(pcm.clone()))
+}
+
+#[tauri::command(async)]
+fn live_text(app: State<App>, text: String) -> Result<bool, String> {
+    app.engine()?.live_text(&text)
 }
 
 #[tauri::command(async)]
@@ -467,7 +473,7 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            boot, submit, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound,
+            boot, submit, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, live_text,
             live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot
         ])
         .run(tauri::generate_context!())

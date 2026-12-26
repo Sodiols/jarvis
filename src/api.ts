@@ -101,6 +101,7 @@ export const api = {
   setGoogleKey: (key: string | null) => invoke<Config>("set_google_key", { key }),
   liveStart: (events: Channel<any>) => invoke<void>("live_start", { events }),
   liveSound: (pcm: Uint8Array) => invoke<boolean>("live_sound", pcm),
+  liveText: (text: string) => invoke<boolean>("live_text", { text }),
   liveStop: () => invoke<void>("live_stop"),
   warm: () => invoke<void>("warm"),
   hear: (sound: Uint8Array) => invoke<string>("hear", sound),

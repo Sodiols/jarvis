@@ -11,7 +11,7 @@ use windows::{
     Media::Ocr::OcrEngine,
     Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream},
     Win32::{
-        Foundation::{HWND, RECT},
+        Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::{
             BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
             CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
@@ -21,7 +21,7 @@ use windows::{
             Accessibility::*,
             HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             WindowsAndMessaging::{
-                EnumWindows, GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+                EnumWindows, GetCursorPos, GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
             },
         },
     },
@@ -86,6 +86,25 @@ impl Canvas {
     pub fn bits(&self) -> *mut u8 {
         self.bits
     }
+
+    /// A copy of a part of this picture.
+    pub fn part(&self, r: RECT) -> Result<Canvas, String> {
+        let copy = Canvas::new(r.right - r.left, r.bottom - r.top)?;
+        unsafe { BitBlt(copy.dc, 0, 0, copy.width, copy.height, Some(self.dc), r.left, r.top, SRCCOPY) }.map_err(|e| e.message())?;
+        Ok(copy)
+    }
+
+    /// Draws a ring around a point, in a colour that programs rarely use.
+    fn ring(&self, x: i32, y: i32, radius: i32) {
+        let reach = radius + 3;
+        for (dx, dy) in (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy))) {
+            let (px, py, far) = (x + dx, y + dy, f64::from(dx * dx + dy * dy).sqrt() - f64::from(radius));
+            if far.abs() < 2.5 && (0..self.width).contains(&px) && (0..self.height).contains(&py) {
+                let i = ((py * self.width + px) * 4) as usize;
+                unsafe { std::ptr::copy_nonoverlapping([255u8, 0, 255, 255].as_ptr(), self.bits.add(i), 4) };
+            }
+        }
+    }
 }
 
 impl Drop for Canvas {
@@ -143,8 +162,13 @@ pub struct Item {
 
 pub struct Seen {
     pub window: Window,
+    pub place: RECT,
     pub controls: Vec<Item>,
     pub lines: Vec<Item>,
+    /// Where the owner is pointing, when that is in this window.
+    pub pointer: Option<POINT>,
+    /// The words the owner has selected, when the program shares them.
+    pub selected: String,
     picture: Option<Canvas>,
 }
 
@@ -172,7 +196,75 @@ pub fn look_at(window: Window, token: &Token) -> Result<Seen, Fail> {
     token.check()?;
     // Some programs have no accessibility tree. The text above still covers them.
     let controls = controls(&window).unwrap_or_default();
-    Ok(Seen { window, controls, lines, picture: Some(picture) })
+    let selected = selected(&window).unwrap_or_default();
+    let pointer = pointer().filter(|p| holds(&place, *p));
+    Ok(Seen { window, place, controls, lines, pointer, selected, picture: Some(picture) })
+}
+
+/// The mouse pointer in real pixels. The caller keeps this thread in real pixels.
+pub fn pointer() -> Option<POINT> {
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.ok().map(|_| p)
+}
+
+pub fn holds(r: &RECT, p: POINT) -> bool {
+    (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y)
+}
+
+/// The words selected in a window, by the field or page that has the keyboard. Never from a password field.
+fn selected(window: &Window) -> windows::core::Result<String> {
+    unsafe {
+        let automation = automation()?;
+        let read = |e: &IUIAutomationElement| -> windows::core::Result<String> {
+            if e.CurrentIsPassword()?.as_bool() {
+                return Ok(String::new());
+            }
+            let ranges = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?.GetSelection()?;
+            let mut all = String::new();
+            for i in 0..ranges.Length()?.min(20) {
+                all += &ranges.GetElement(i)?.GetText(4000)?.to_string();
+            }
+            Ok(all.trim().to_string())
+        };
+        let focused = automation.GetFocusedElement()?;
+        if focused.CurrentProcessId()? as u32 != window.pid && !window.class.contains("Chrome") {
+            return Ok(String::new());
+        }
+        let mine = read(&focused).unwrap_or_default();
+        if !mine.is_empty() {
+            return Ok(mine);
+        }
+        // In a browser the page holds the selection, not the thing with the keyboard.
+        let page = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_DocumentControlTypeId.0.into())?;
+        read(&automation.ElementFromHandle(HWND(window.handle as *mut _))?.FindFirst(TreeScope_Descendants, &page)?)
+    }
+}
+
+/// How much of a picture has changed, from 0 to 1. Compares every fourth pixel in both directions.
+pub fn changed(a: &Canvas, b: &Canvas) -> f64 {
+    if (a.width, a.height) != (b.width, b.height) {
+        return 1.0;
+    }
+    let (p, q, wide) = (a.pixels(), b.pixels(), a.width as usize * 4);
+    let (mut differ, mut all) = (0usize, 0usize);
+    for y in (0..a.height as usize).step_by(4) {
+        for x in (0..wide).step_by(16) {
+            let i = y * wide + x;
+            all += 1;
+            differ += usize::from((0..3).any(|c| p[i + c].abs_diff(q[i + c]) > 24));
+        }
+    }
+    differ as f64 / all.max(1) as f64
+}
+
+/// A picture of a window as it is now, without JARVIS in it.
+pub fn picture_of(window: &Window) -> Result<Canvas, String> {
+    let _pixels = Pixels::real();
+    let place = desktop::place(window.handle).ok_or("That window can't be seen right now.")?;
+    let picture = Canvas::new(place.right - place.left, place.bottom - place.top)?;
+    let _hidden = Hidden::now();
+    picture.grab(place.left, place.top)?;
+    Ok(picture)
 }
 
 /// The text in a picture, by Windows' own recogniser.
@@ -301,7 +393,7 @@ impl Seen {
     /// What the window shows, in words, short enough for an AI to read. Lines that look like secrets are left out.
     pub fn words(&self, limit: usize) -> String {
         let clean = |name: &str| !looks_secret(name);
-        let mut text = format!("Program: {}\nWindow title: {}\n\nText on it:\n", program_name(&self.window), if clean(&self.window.title) { &self.window.title } else { "(left out)" });
+        let mut text = format!("Program: {}\nWindow title: {}\n{}\nText on it:\n", program_name(&self.window), if clean(&self.window.title) { &self.window.title } else { "(left out)" }, self.focus());
         for line in self.lines.iter().filter(|l| clean(&l.name)) {
             if text.len() + line.name.len() > limit * 3 / 4 {
                 text += "(more text below)\n";
@@ -323,10 +415,69 @@ impl Seen {
         text
     }
 
+    /// A number for how a small part of the window looks, coarse enough to survive a blinking cursor nearby.
+    pub fn print(&self, r: &RECT) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let whole = self.picture.as_ref()?;
+        let part = whole.part(RECT { left: (r.left - self.place.left).max(0), top: (r.top - self.place.top).max(0), right: (r.right - self.place.left).min(whole.width), bottom: (r.bottom - self.place.top).min(whole.height) }).ok()?;
+        let mut all = [0u64; 3];
+        for p in part.pixels().chunks_exact(4) {
+            for (sum, c) in all.iter_mut().zip(p) { *sum += u64::from(*c); }
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        all.map(|s| s / (part.width * part.height) as u64 / 24).hash(&mut h);
+        // Kept small enough for JSON readers that use floating point.
+        Some(h.finish() >> 12)
+    }
+
+    /// The control or line of text under a point, the smallest one that holds it.
+    pub fn at(&self, p: POINT) -> Option<&Item> {
+        let size = |i: &&Item| i64::from(i.rect.right - i.rect.left) * i64::from(i.rect.bottom - i.rect.top);
+        self.controls.iter().filter(|i| holds(&i.rect, p)).min_by_key(size).or_else(|| self.lines.iter().filter(|i| holds(&i.rect, p)).min_by_key(size))
+    }
+
+    /// Where the owner points and what they have selected, in words.
+    pub fn focus(&self) -> String {
+        let mut text = String::new();
+        if let Some(p) = self.pointer {
+            let part = |at: i32, from: i32, to: i32| (at - from) * 100 / (to - from).max(1);
+            text += &format!("The mouse pointer is {}% from the left and {}% from the top", part(p.x, self.place.left, self.place.right), part(p.y, self.place.top, self.place.bottom));
+            text += &match self.at(p) {
+                Some(i) if !looks_secret(&i.name) => format!(", over: {}{}. ", i.name.chars().take(120).collect::<String>(), if i.kind.is_empty() { String::new() } else { format!(" ({})", i.kind) }),
+                _ => ". ".into(),
+            };
+            text += "\"This\" and \"here\" mean what the pointer is on, marked with a pink ring in the pictures.\n";
+        }
+        if !self.selected.is_empty() && !looks_secret(&self.selected) {
+            text += &format!("Selected text: \"{}\"\n", self.selected.chars().take(1500).collect::<String>());
+        }
+        text
+    }
+
+    fn secret(&self) -> bool {
+        // A picture can't have a line cut out of it, so one with a likely secret is not used at all.
+        self.lines.iter().any(|l| looks_secret(&l.name))
+    }
+
+    /// What an AI gets to see: the whole window, and a close look at what the owner points at.
+    pub fn pictures(&self) -> Vec<Vec<u8>> {
+        let Some(whole) = self.picture.as_ref().filter(|_| !self.secret()) else { return vec![] };
+        let Some(p) = self.pointer else { return jpeg(whole).into_iter().collect() };
+        let (x, y) = (p.x - self.place.left, p.y - self.place.top);
+        let (w, h) = (whole.width.min(560), whole.height.min(400));
+        let (left, top) = ((x - w / 2).clamp(0, whole.width - w), (y - h / 2).clamp(0, whole.height - h));
+        let ringed = |part: RECT, radius: i32| -> Option<Vec<u8>> {
+            let copy = whole.part(part).ok()?;
+            copy.ring(x - part.left, y - part.top, radius);
+            jpeg(&copy).ok()
+        };
+        let all = ringed(RECT { left: 0, top: 0, right: whole.width, bottom: whole.height }, 26);
+        all.into_iter().chain(ringed(RECT { left, top, right: left + w, bottom: top + h }, 30)).collect()
+    }
+
     /// The picture as a JPEG no wider than 1280 pixels.
     pub fn jpeg(&self) -> Option<Vec<u8>> {
-        // A picture can't have a line cut out of it, so one with a likely secret is not used at all.
-        if self.lines.iter().any(|l| looks_secret(&l.name)) {
+        if self.secret() {
             return None;
         }
         jpeg(self.picture.as_ref()?).ok()
@@ -410,6 +561,29 @@ mod tests {
 
     fn item(name: &str, kind: &'static str, y: i32) -> Item {
         Item { name: name.into(), kind, rect: RECT { left: 0, top: y, right: 80, bottom: y + 20 } }
+    }
+
+    fn seen(pointer: Option<POINT>) -> Seen {
+        let window = Window { handle: 0, title: "Zoo".into(), pid: 0, program: "zoo.exe".into(), app_id: String::new(), class: String::new(), minimized: false };
+        let picture = Canvas::new(800, 600).unwrap();
+        Seen { window, place: RECT { left: -800, top: 100, right: 0, bottom: 700 }, controls: vec![Item { name: "Animals".into(), kind: "item", rect: RECT { left: -800, top: 100, right: 0, bottom: 700 } }, Item { name: "Pig".into(), kind: "image", rect: RECT { left: -420, top: 380, right: -380, bottom: 420 } }],
+            lines: vec![], pointer, selected: "curly tail".into(), picture: Some(picture) }
+    }
+
+    #[test]
+    fn knows_what_the_owner_points_at_on_a_screen_to_the_left() {
+        let s = seen(Some(POINT { x: -400, y: 400 }));
+        assert_eq!(s.at(s.pointer.unwrap()).unwrap().name, "Pig", "the smallest thing under the pointer");
+        assert!(s.focus().contains("50% from the left and 50% from the top, over: Pig (image)") && s.focus().contains("curly tail"), "{}", s.focus());
+        assert!(s.words(5000).contains("over: Pig"));
+        assert_eq!(s.pictures().len(), 2, "the window and a close look");
+        assert_eq!(seen(None).pictures().len(), 1);
+        let ringed = s.picture.as_ref().unwrap().part(RECT { left: 0, top: 0, right: 800, bottom: 600 }).unwrap();
+        ringed.ring(790, 5, 26);
+        assert!(changed(&ringed, s.picture.as_ref().unwrap()) > 0.0 && changed(&ringed, &ringed) == 0.0);
+        let mut secret = seen(Some(POINT { x: -400, y: 400 }));
+        secret.lines.push(Item { name: "my password is hunter2".into(), kind: "", rect: RECT::default() });
+        assert!(secret.pictures().is_empty(), "a picture with a secret in it goes nowhere");
     }
 
     #[test]

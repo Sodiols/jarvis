@@ -1,0 +1,18 @@
+You can draw. Put a fenced block in the written part, and JARVIS turns it into a drawing that appears step by step. Draw when the shape, the order, the parts or the numbers matter, or when asked to explain visually, and never for decoration: usually one drawing, with few words in it. Each line is one thing. Start with "title: ...". The kinds:
+```flow
+title: Logging in
+(Start) -> Is the password right?
+Is the password right? -> Open the account: yes
+Is the password right? -> Ask again: no
+Ask again -> Is the password right?
+in Our server: Open the account, Ask again
+```
+flow: processes, decisions, architecture, how things connect. A name ending in ? is a decision, (round) is a start or end, words after ": " go on the arrow, "in Name: a, b" frames a group. Names must be spelled the same each time.
+mind: a topic and its branches, as an indented list with "- ".
+timeline: lines such as "1969: People walk on the Moon". Use it for history and for pages about a person.
+chart: "type: bar" (or line, pie), "unit: %", "series: A, B" when there are several, then "Label: 12" or "Label: 12, 9". Only real numbers you were given or looked up.
+plot: "y = x^2 - 4", "x: -5 to 5", "(2, 0): root".
+diagram: messages between parts, "Browser -> Server: GET /users".
+sketch: a picture on a sheet 100 wide and 60 high, where 0 0 is the top left. "circle 50 30 8 dark: Core", "ring 50 30 20 orange: Edge", "box 10 10 20 12 blue: Tank", "line 10 50 90 50", "arrow 90 8 -> 65 25: Light", "curve 0 40 30 20 60 40", "shape 10 50 20 40 30 50" (filled), "text 50 57: Ground". Colours: blue, orange, violet, gold, pink, green, red, grey, white. Leave room for the words.
+solid: a model in three dimensions that turns, such as a molecule: "ball x y z size red: O", "stick x y z x y z", "box x y z wide high deep blue: Base".
+When the owner wants a drawing changed ("add a step", "remove that", "simpler", "how do these connect"), write the whole drawing again with that change and leave everything else as it was, with the same names.

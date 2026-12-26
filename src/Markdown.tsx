@@ -1,11 +1,16 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "./api.ts";
-import { exchange, pieces } from "./text.ts";
+import { isDrawing } from "./draw.ts";
+import { Drawing } from "./Drawing.tsx";
+import { pieces } from "./text.ts";
 
 /** Written answers. Everything becomes React elements, never raw HTML, because the text can come from a web page. */
 export function Markdown({ text }: { text: string }) {
   return <div className="md selectable">{blocks(text)}</div>;
 }
+
+/** The first drawing in an answer, for places that show only that. */
+export const drawingIn = (text: string) => { const m = text.match(/^\s*```\s*([a-z]+)[^\n]*\n([\s\S]*?)(?:^\s*```|$(?![\s\S]))/m); return m && isDrawing(m[1]!) ? { kind: m[1]!, source: m[2]! } : null; };
 
 const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const special = (line: string) => /^(#{1,6}\s|```|\s*[-*+]\s|\s*\d+[.)]\s|>|\$\$|\|)/.test(line) || /^(-{3,}|\*{3,})\s*$/.test(line);
@@ -21,9 +26,11 @@ function blocks(text: string): ReactNode[] {
     if (fence) {
       const body: string[] = [];
       for (i++; i < lines.length && !/^\s*```/.test(lines[i]!); i++) body.push(lines[i]!);
+      const growing = i >= lines.length;
       i++;
       const code = body.join("\n");
-      out.push(fence[1] === "diagram" ? <Diagram key={key} source={code} /> : <Code key={key} code={code} language={fence[1] ?? ""} />);
+      // While it is still being written, the last line may be half a line.
+      out.push(isDrawing(fence[1]!) ? <Drawing key={key} kind={fence[1]} source={growing ? code : `${code}\n`} growing={growing} /> : <Code key={key} code={code} language={fence[1] ?? ""} />);
       continue;
     }
     if (line.startsWith("$$")) {
@@ -115,32 +122,4 @@ function Formula({ tex, block }: { tex: string; block?: boolean }) {
   }, [tex, block]);
   const Tag = block ? "div" : "span";
   return html ? <Tag className={block ? "md-math" : undefined} dangerouslySetInnerHTML={{ __html: html }} /> : <code>{tex}</code>;
-}
-
-/** Who sends what to whom, from top to bottom. */
-function Diagram({ source }: { source: string }) {
-  const { parts, steps } = exchange(source);
-  if (!steps.length) return <Code code={source} language="diagram" />;
-  const wide = 560, gap = wide / parts.length, x = (name: string) => gap * (Math.max(0, parts.indexOf(name)) + 0.5), high = 46 + steps.length * 38;
-  return (
-    <svg className="md-diagram" viewBox={`0 0 ${wide} ${high}`} role="img" aria-label={steps.map((s) => `${s.from} to ${s.to}: ${s.text}`).join(". ")}>
-      {parts.map((p) => (
-        <g key={p}>
-          <line x1={x(p)} x2={x(p)} y1="30" y2={high} className="lane" />
-          <rect x={x(p) - gap / 2 + 6} y="2" width={gap - 12} height="28" rx="4" />
-          <text x={x(p)} y="21" textAnchor="middle">{p.slice(0, 22)}</text>
-        </g>
-      ))}
-      {steps.map((s, i) => {
-        const y = 66 + i * 38, a = x(s.from), b = x(s.to), self = a === b, d = b > a ? -1 : 1;
-        return (
-          <g key={i} className="step">
-            {self ? <path d={`M${a} ${y - 8}h22v14h-18`} /> : <line x1={a} x2={b} y1={y} y2={y} />}
-            <path d={self ? `M${a + 9} ${y + 2}l-6 4 6 4` : `M${b + d * 7} ${y - 4}L${b} ${y}l${d * 7} 4`} />
-            <text x={self ? a + 28 : (a + b) / 2} y={self ? y + 3 : y - 6} textAnchor={self ? "start" : "middle"}>{i + 1}. {s.text.slice(0, 48)}</text>
-          </g>
-        );
-      })}
-    </svg>
-  );
 }

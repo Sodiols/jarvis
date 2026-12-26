@@ -63,7 +63,7 @@ pub struct Question<'a> {
     /// Earlier (request, answer) pairs.
     pub before: Vec<(String, String)>,
     pub request: String,
-    pub picture: Option<Vec<u8>>,
+    pub pictures: Vec<Vec<u8>>,
     /// The actions it may ask for. Empty when it should only answer.
     pub actions: Vec<Value>,
 }
@@ -83,7 +83,7 @@ pub fn think(cloud: &Cloud, q: Question, hands: &dyn Hands, token: &Token, progr
         turns.push(json!({ "role": "model", "parts": [{ "text": answered }] }));
     }
     let mut parts = vec![json!({ "text": q.request })];
-    if let Some(jpeg) = &q.picture {
+    for jpeg in &q.pictures {
         parts.push(json!({ "inlineData": { "mimeType": "image/jpeg", "data": BASE64.encode(jpeg) } }));
     }
     turns.push(json!({ "role": "user", "parts": parts }));
