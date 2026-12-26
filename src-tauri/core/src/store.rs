@@ -148,6 +148,32 @@ const MIGRATIONS: &[&str] = &["
     CREATE TABLE google_use (day TEXT PRIMARY KEY, conversations INTEGER NOT NULL, seconds INTEGER NOT NULL);
 ", "
     ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'owner';
+", "
+    CREATE TABLE documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL UNIQUE,
+        modified INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        print TEXT NOT NULL,
+        copy_of INTEGER,
+        problem TEXT,
+        read_at INTEGER NOT NULL
+    );
+    CREATE INDEX documents_print ON documents(print);
+    CREATE TABLE passages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        document INTEGER NOT NULL,
+        heading TEXT NOT NULL,
+        content TEXT NOT NULL
+    );
+    CREATE INDEX passages_document ON passages(document);
+    CREATE VIRTUAL TABLE passages_fts USING fts5(heading, content, content='passages', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2');
+    CREATE TRIGGER passages_ai AFTER INSERT ON passages BEGIN
+        INSERT INTO passages_fts(rowid, heading, content) VALUES (new.id, new.heading, new.content);
+    END;
+    CREATE TRIGGER passages_ad AFTER DELETE ON passages BEGIN
+        INSERT INTO passages_fts(passages_fts, rowid, heading, content) VALUES ('delete', old.id, old.heading, old.content);
+    END;
 "];
 
 pub fn now_ms() -> i64 {
@@ -403,6 +429,81 @@ impl Store {
         rows.collect::<Result<_, _>>().map_err(oops)
     }
 
+    pub fn documents(&self) -> Res<Vec<Document>> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT id, path, modified, size FROM documents").map_err(oops)?;
+        let rows = q.query_map([], |r| Ok(Document { id: r.get(0)?, path: r.get(1)?, modified: r.get(2)?, size: r.get(3)? })).map_err(oops)?;
+        rows.collect::<Result<_, _>>().map_err(oops)
+    }
+
+    /// Keeps what was read in a document. Returns whether it is only a copy of another one; then its text isn't kept twice.
+    pub fn keep_document(&self, path: &str, modified: i64, size: i64, print: &str, passages: &[(String, String)], problem: Option<&str>) -> Res<bool> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(oops)?;
+        let old: Option<i64> = tx.query_row("SELECT id FROM documents WHERE path=?1", [path], |r| r.get(0)).optional().map_err(oops)?;
+        if let Some(id) = old {
+            drop_document(&tx, id)?;
+        }
+        let first: Option<i64> = if print.is_empty() { None } else { tx.query_row("SELECT id FROM documents WHERE print=?1 AND copy_of IS NULL", [print], |r| r.get(0)).optional().map_err(oops)? };
+        tx.execute("INSERT INTO documents(path,modified,size,print,copy_of,problem,read_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![path, modified, size, print, first, problem, now_ms()]).map_err(oops)?;
+        let id = tx.last_insert_rowid();
+        if first.is_none() {
+            let mut add = tx.prepare("INSERT INTO passages(document,heading,content) VALUES(?1,?2,?3)").map_err(oops)?;
+            for (heading, content) in passages {
+                add.execute(params![id, heading, content]).map_err(oops)?;
+            }
+        }
+        tx.commit().map_err(oops)?;
+        Ok(first.is_some())
+    }
+
+    pub fn forget_document(&self, id: i64) -> Res<()> {
+        let mut db = self.db();
+        let tx = db.transaction().map_err(oops)?;
+        drop_document(&tx, id)?;
+        tx.commit().map_err(oops)
+    }
+
+    /// The passages that fit best. Every word counts, rare ones more, and headings most.
+    pub fn passages(&self, words: &str, limit: u32) -> Res<Vec<crate::knowledge::Found>> {
+        const COMMON: &[&str] = &["the", "a", "an", "of", "in", "on", "and", "or", "to", "is", "are", "was", "were", "do", "does", "did", "my", "me", "i", "what", "which", "who", "when", "where", "how", "about", "for", "with", "it", "this", "that", "notes", "documents", "say", "says", "have"];
+        let mut seen = std::collections::HashSet::new();
+        let terms: Vec<String> = words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1 && !COMMON.contains(w) && seen.insert(w.to_string())).take(40)
+            // Longer words also match their longer forms.
+            .map(|w| if w.chars().count() > 4 { format!("\"{w}\"*") } else { format!("\"{w}\"") }).collect();
+        if terms.is_empty() {
+            return Ok(vec![]);
+        }
+        let db = self.db();
+        let mut q = db.prepare(
+            "SELECT d.path, p.heading, p.content FROM passages_fts f JOIN passages p ON p.id=f.rowid JOIN documents d ON d.id=p.document
+             WHERE passages_fts MATCH ?1 ORDER BY bm25(passages_fts, 3.0, 1.0) LIMIT ?2").map_err(oops)?;
+        let rows = q.query_map(params![terms.join(" OR "), limit], |r| {
+            let path: String = r.get(0)?;
+            Ok(crate::knowledge::Found { name: Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned(), path, heading: r.get(1)?, content: r.get(2)? })
+        }).map_err(oops)?;
+        rows.collect::<Result<_, _>>().map_err(oops)
+    }
+
+    /// How much is known from a folder.
+    pub fn folder(&self, folder: &str) -> Res<crate::knowledge::Folder> {
+        let all = self.documents()?;
+        let mine: Vec<&Document> = all.iter().filter(|d| crate::knowledge::under(&d.path, folder)).collect();
+        let db = self.db();
+        let mut out = crate::knowledge::Folder { path: folder.into(), documents: 0, passages: 0, problems: vec![], missing: !Path::new(folder).is_dir() };
+        for d in mine {
+            let (count, problem): (i64, Option<String>) = db.query_row("SELECT (SELECT count(*) FROM passages WHERE document=documents.id), problem FROM documents WHERE id=?1", [d.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(oops)?;
+            out.documents += 1;
+            out.passages += count;
+            if let Some(why) = problem {
+                if out.problems.len() < 50 {
+                    out.problems.push((Path::new(&d.path).file_name().unwrap_or_default().to_string_lossy().into_owned(), why));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Deletes a memory together with the copies of its text in the history of saving it.
     pub fn forget(&self, id: i64) -> Res<bool> {
         let mut db = self.db();
@@ -416,6 +517,30 @@ impl Store {
         tx.commit().map_err(oops)?;
         Ok(deleted)
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct Document {
+    pub id: i64,
+    pub path: String,
+    pub modified: i64,
+    pub size: i64,
+}
+
+/// Removes a document. When copies of it exist, the first of them takes over its text.
+fn drop_document(tx: &rusqlite::Transaction, id: i64) -> Res<()> {
+    let heir: Option<i64> = tx.query_row("SELECT id FROM documents WHERE copy_of=?1 ORDER BY id LIMIT 1", [id], |r| r.get(0)).optional().map_err(oops)?;
+    match heir {
+        Some(heir) => {
+            tx.execute("UPDATE passages SET document=?2 WHERE document=?1", [id, heir]).map_err(oops)?;
+            tx.execute("UPDATE documents SET copy_of=?2 WHERE copy_of=?1", [id, heir]).map_err(oops)?;
+            tx.execute("UPDATE documents SET copy_of=NULL WHERE id=?1", [heir]).map_err(oops)?;
+        }
+        None => {
+            tx.execute("DELETE FROM passages WHERE document=?1", [id]).map_err(oops)?;
+        }
+    }
+    tx.execute("DELETE FROM documents WHERE id=?1", [id]).map(|_| ()).map_err(oops)
 }
 
 #[derive(Default)]

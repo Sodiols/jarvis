@@ -4,9 +4,12 @@ import { api, type Boot, type Config, type Memory, type Recording, type Todo, ty
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Core } from "./Core.tsx";
 import { Hud, Icon } from "./Hud.tsx";
-import { SECTIONS, Settings, type Section } from "./Settings.tsx";
+import { HandsPage } from "./HandsPage.tsx";
+import { KnowledgePage } from "./KnowledgePage.tsx";
+import { applyLook } from "./power.ts";
+import { SECTIONS, Settings, keysText, type Section } from "./Settings.tsx";
 import { Approval, base, button, type Attempt } from "./Approval.tsx";
-import { Link, Markdown } from "./Markdown.tsx";
+import { Markdown, Sources, type Source } from "./Markdown.tsx";
 import { AFTERGLOW_MS, coreState, isActive, isWritten, mergeTask, settledTodo, type Status, type Task } from "./state.ts";
 import { SILENT, type VoiceState } from "./voice.ts";
 
@@ -71,7 +74,10 @@ export function App() {
     };
   }, [refresh]);
 
-  useEffect(() => { if (config) document.documentElement.dataset.motion = config.animation; }, [config]);
+  useEffect(() => { if (config) applyLook(config); }, [config]);
+  // The first time, the first steps come before anything else.
+  const fresh = config?.set_up === false && !tasks.length;
+  useEffect(() => { if (fresh) setDashboard(true); }, [fresh]);
 
   // One timer per finished task, to let the core settle back to Ready.
   const lastDone = Math.max(0, ...tasks.map((t) => t.completed_at ?? 0));
@@ -128,8 +134,8 @@ export function App() {
   const pressed = mic === "listening" || mic === "live" || mic === "connecting";
   const talkLabel = google || mic === "live" ? (pressed ? "End conversation" : "Start talking") : "Hold to talk";
   const hint = !boot.can_hear && !google ? "Speech is not set up. You can type instead."
-    : google ? (pressed ? "Just speak. Press to end." : "Press once and just talk. Or press Ctrl+Alt+Space.")
-    : "Hold, speak, let go. Or hold Ctrl+Alt+Space.";
+    : google ? (pressed ? "Just speak. Press to end." : `Press once and just talk. Or press ${keysText(config.key_talk)}.`)
+    : `Hold, speak, let go. Or hold ${keysText(config.key_talk)}.`;
   const stop = () => void attempt(() => api.setPaused(!paused));
   const talkButton = (small: boolean) => (
     <button
@@ -235,8 +241,10 @@ export function App() {
           <div className="max-w-5xl">
             <Settings
               section={view} go={setView} boot={boot} config={config} tasks={tasks} hasKey={hasKey} setKey={setKey} save={save}
-              chooseProjects={() => void chooseProjects()} clearHistory={() => void send("clear history")}
+              chooseProjects={() => void chooseProjects()} clearHistory={() => void send("clear history")} ask={(request) => void send(request)}
               pages={{
+                Knowledge: <KnowledgePage config={config} attempt={attempt} setConfig={setConfig} />,
+                Hands: <HandsPage config={config} save={save} />,
                 Permissions: <Permissions tools={boot.tools} mode={config.autonomy_mode} />,
                 Memory: <Memories tasks={tasks} config={config} send={send} paused={paused} />,
                 Day: <Todos tasks={tasks} config={config} due={due} send={send} paused={paused} />,
@@ -318,7 +326,7 @@ function Answer({ task: t, version, attempt, choose, send, paused }: { task: Tas
     <>
       {t.result && isWritten(t) ? <div className="mt-1"><Markdown text={t.result} /></div>
         : (t.result ?? t.error ?? t.progress) && <p className="selectable mt-0.5 break-words">{t.result ?? t.error ?? t.progress}</p>}
-      {(t.data?.["sources"] as { title: string; url: string }[] | undefined)?.slice(0, 8).map((s) => <p key={s.url} className="text-sm"><Link url={s.url}>{s.title}</Link></p>)}
+      <Sources list={t.data?.["sources"] as Source[] | undefined} />
       {t.recovery && <p className="selectable text-muted">{t.recovery}</p>}
       {paths && paths.length > 0 && (
         <ul className="selectable mt-1 font-mono text-xs leading-5 text-muted">{paths.map((p) => <li key={p} className="break-all">{p}</li>)}</ul>

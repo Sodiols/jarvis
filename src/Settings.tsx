@@ -1,8 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { playVoice } from "./live.ts";
 import { api, type Boot, type Config, type GoogleUse, type Snapshot } from "./api.ts";
-import type { Task } from "./state.ts";
+import { Character, CHARACTERS } from "./Character.tsx";
+import type { CoreState, Task } from "./state.ts";
 
-export const SECTIONS = ["Start", "You", "AI", "Offline", "Voice", "Screen", "Connections", "Permissions", "Memory", "Day", "Behaviour", "History", "Usage", "About"] as const;
+export const SECTIONS = ["Start", "You", "Look", "AI", "Offline", "Voice", "Keys", "Screen", "Hands", "Knowledge", "Connections", "Permissions", "Memory", "Day", "Behaviour", "History", "Usage", "About"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 const link = "text-accent hover:underline disabled:opacity-40 disabled:no-underline";
@@ -18,7 +20,8 @@ export interface SettingsProps {
   save: (change: Partial<Config>) => Promise<boolean>;
   chooseProjects: () => void;
   clearHistory: () => void;
-  pages: Record<"Permissions" | "Memory" | "Day" | "History", ReactNode>;
+  ask: (request: string) => void;
+  pages: Record<"Permissions" | "Memory" | "Day" | "History" | "Knowledge" | "Hands", ReactNode>;
 }
 
 function Row({ title, about, children }: { title: string; about?: ReactNode; children?: ReactNode }) {
@@ -72,6 +75,62 @@ function Pick({ label, value, options, set }: { label: string; value: string; op
   );
 }
 
+/** "ctrl+alt+h" as people write it. */
+export const keysText = (keys: string) => keys.split("+").map((k) => k[0]!.toUpperCase() + k.slice(1)).join("+");
+
+/** Takes the next keys pressed. The core decides whether they can be used. */
+function Keys({ label, value, save }: { label: string; value: string; save: (v: string) => Promise<boolean> }) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <button className={`rounded border px-3 py-1 font-mono text-sm ${asking ? "border-accent text-accent" : "border-line hover:border-muted"}`} aria-label={`${label}: ${keysText(value)}. Press to change.`}
+      onClick={() => setAsking(true)} onBlur={() => setAsking(false)}
+      onKeyDown={(e) => {
+        if (!asking || e.key === "Tab") return;
+        e.preventDefault(); e.stopPropagation();
+        if (e.key === "Escape") return setAsking(false);
+        if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+        const last = e.code.replace(/^(Key|Digit|Arrow)/, "").toLowerCase();
+        setAsking(false);
+        void save([e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", last].filter(Boolean).join("+"));
+      }}>
+      {asking ? "Press the new keys" : keysText(value)}
+    </button>
+  );
+}
+
+const TRY = ["Visually explain how a black hole works", "What is this?", "Float this window", "Remind me in 20 minutes to stretch", "Open YouTube", "What is on my screen?"];
+
+const SIZES: [Config["companion_size"], string, string][] = [["full", "Bar", "A bar with everything on it. Answers open above it."], ["small", "Small", "Only the character, with a speech bubble. Tools show when you point at him."], ["cursor", "At the mouse", "Follows your mouse and never gets in the way of a click."]];
+
+/** Choosing who he is. The one under the mouse shows how he moves. */
+function Looks({ value, set }: { value: Config["companion_look"]; set: (v: Config["companion_look"]) => void }) {
+  const [over, setOver] = useState<string>();
+  const [act, setAct] = useState<CoreState>("LISTENING");
+  useEffect(() => {
+    if (!over) return;
+    const all: CoreState[] = ["LISTENING", "THINKING", "SPEAKING", "EXECUTING", "AWAITING_AUTHORIZATION"];
+    const timer = setInterval(() => setAct((a) => all[(all.indexOf(a) + 1) % all.length]!), 1500);
+    return () => clearInterval(timer);
+  }, [over]);
+  return (
+    <div role="radiogroup" aria-label="Character" className="looks">
+      {CHARACTERS.map((c) => (
+        <button key={c.id} role="radio" aria-checked={c.id === value} onClick={() => set(c.id)} onMouseEnter={() => setOver(c.id)} onMouseLeave={() => setOver(undefined)} onFocus={() => setOver(c.id)} onBlur={() => setOver(undefined)}>
+          <Character look={c.id} size={104} state={over === c.id ? act : "READY"} level={over === c.id && act !== "THINKING" ? 0.45 : 0} />
+          <strong>{c.name}</strong>
+          <span>{c.about}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Says one line in a voice, so it can be chosen by ear. */
+function Hear({ voice }: { voice: string }) {
+  const [state, setState] = useState<"" | "busy" | string>("");
+  return <><button className={link} disabled={state === "busy"} onClick={() => { setState("busy"); playVoice(voice).then(() => setState(""), (e) => setState(String(e))); }}>{state === "busy" ? "One moment" : "Hear it"}</button>{state && state !== "busy" && <p className="text-sm text-warn">{state}</p>}</>;
+}
+
 function KeyBox({ hasKey, setKey }: { hasKey: boolean; setKey: SettingsProps["setKey"] }) {
   const [key, setText] = useState("");
   if (hasKey) return <><p className="text-ok">Stored in Windows, encrypted</p><button className={link} onClick={() => void setKey(null)}>Delete key</button></>;
@@ -84,7 +143,7 @@ function KeyBox({ hasKey, setKey }: { hasKey: boolean; setKey: SettingsProps["se
 }
 
 const keyText = "While this is on, what you say and type to me goes to Google, and so does anything you ask me to look up. Simple commands such as \"open Chrome\" stay on this PC when typed. With a free key, Google may use it to improve its products.";
-const shortcuts: [string, string][] = [["Ctrl+Alt+Space", "Talk to me, from any program"], ["Ctrl+Alt+H", "Show me over your work, ready to type, or hide me"], ["Ctrl+Alt+J", "Open the command center"], ["Ctrl+K", "Jump to typing, in this window"], ["Esc", "Stop me reading aloud"]];
+const VOICES: [string, string][] = [["Charon", "Charon, informative"], ["Orus", "Orus, firm"], ["Algieba", "Algieba, smooth"], ["Iapetus", "Iapetus, clear"], ["Puck", "Puck, upbeat"], ["Fenrir", "Fenrir, lively"], ["Kore", "Kore, firm"], ["Aoede", "Aoede, breezy"]];
 
 export function Settings(p: SettingsProps) {
   const { section, go, boot, config, tasks, hasKey, setKey, save } = p;
@@ -99,18 +158,59 @@ export function Settings(p: SettingsProps) {
   );
   const googleSwitch = <Row title="Use Google" about={keyText}>{hasKey ? <Switch label="Use Google" on={config.cloud_processing_enabled} set={(on) => void save({ cloud_processing_enabled: on })} /> : <span className="text-muted">Add a key first</span>}</Row>;
 
+  const looks = <Looks value={config.companion_look} set={(v) => void save({ companion_look: v, google_voice: CHARACTERS.find((c) => c.id === v)!.voice })} />;
+  const voiceRow = <Row title="My Google voice" about="Each character starts with one of his own. Changes from the next conversation."><Pick label="My Google voice" value={config.google_voice} set={(v) => void save({ google_voice: v })} options={VOICES.some(([v]) => v === config.google_voice) ? VOICES : [[config.google_voice, config.google_voice], ...VOICES]} />{hasKey && <div className="mt-1"><Hear voice={config.google_voice} /></div>}</Row>;
+  const seeing = <Row title="Let Google see your screen without asking" about="Google explains screens better than Gemma, and finds buttons without names. While this is off, I ask you each time before anything on your screen goes to Google."><Switch label="Let Google see it without asking" on={config.screen_to_google} set={(on) => void save({ screen_to_google: on })} /></Row>;
+  const keys = ([["key_talk", "Talk to me", "From any program."], ["key_ask", "Type to me", "Shows me over your work, ready to type, or hides me."], ["key_open", "Open the command center", ""], ["key_stop", "Stop everything", "At once: talking, jobs, the mouse and recording."]] as const).map(([k, title, about]) => <Row key={k} title={title} about={about}><Keys label={title} value={config[k]} save={(v) => save({ [k]: v })} /></Row>);
+
   switch (section) {
+    case "Look":
+      return (
+        <>
+          <Heading>Who I am</Heading>
+          {looks}
+          <Heading>How large I am</Heading>
+          <div role="radiogroup" aria-label="Size" className="looks">
+            {SIZES.map(([v, name, about]) => <button key={v} role="radio" aria-checked={config.companion_size === v} onClick={() => void save({ companion_size: v })}><strong>{name}</strong><span>{about}</span></button>)}
+          </div>
+          <Heading>How I move</Heading>
+          <Row title="Motion" about="Off also shows drawings all at once."><Pick label="Motion" value={config.animation} set={(v) => void save({ animation: v as Config["animation"] })} options={[["full", "Full"], ["reduced", "Reduced"], ["off", "Off"]]} /></Row>
+          <Row title="Glass" about="What lies behind a floating panel shines through, blurred. For panels opened from now on."><Switch label="Glass" on={config.glass} set={(on) => void save({ glass: on })} /></Row>
+          <Row title="Performance" about="Automatic goes easy when the battery is below 30%. Low draws fewer pictures a second, without glass."><Pick label="Performance" value={config.performance} set={(v) => void save({ performance: v as Config["performance"] })} options={[["auto", "Automatic"], ["full", "Always full"], ["low", "Low"]]} /></Row>
+        </>
+      );
+    case "Keys":
+      return (
+        <>
+          <Heading>Keys that work everywhere</Heading>
+          {keys}
+          <Heading>In my own windows</Heading>
+          <Row title="Ctrl+K"><span className="text-sm">Jump to typing</span></Row>
+          <Row title="Esc"><span className="text-sm">Stop me reading aloud, or close a panel</span></Row>
+        </>
+      );
     case "Start":
       return (
         <>
-          <p className="pb-6">Welcome. Three short steps and I'm ready.</p>
-          <Heading n={1}>Something to think with</Heading>
+          <p className="pb-6">Welcome. A few short steps and I'm ready. You can change all of it later.</p>
+          <Heading n={1}>Who I am</Heading>
+          {looks}
+          <Heading n={2}>Something to think with</Heading>
           <Row title={google || boot.can_think ? "Ready" : "Not ready"} about={thinks}><button className={link} onClick={() => go("AI")}>Change</button></Row>
           {!hasKey && <Row title="A natural voice" about="Free with a Google Gemini key. Make one in Google AI Studio without adding billing, then paste it here."><KeyBox hasKey={hasKey} setKey={setKey} /></Row>}
-          <Heading n={2}>About you</Heading>
+          {hasKey && voiceRow}
+          <Heading n={3}>What I may see</Heading>
+          {seeing}
+          <Row title="Your microphone" about="On only while you talk to me, and you always see that I'm listening. Windows asks the first time." />
+          <Row title="Your camera" about="Never on by itself. Only for hand control, which you switch on yourself."><button className={link} onClick={() => go("Hands")}>Hands</button></Row>
+          <Heading n={4}>About you</Heading>
           {you}
-          <Heading n={3}>How to call me</Heading>
-          {shortcuts.slice(0, 2).map(([k, what]) => <Row key={k} title={k}><span className="text-sm">{what}</span></Row>)}
+          <Heading n={5}>How to call me</Heading>
+          {keys.slice(0, 2)}
+          <Heading n={6}>What I can do</Heading>
+          <p className="pb-2 text-muted">Say one of these, or press it.</p>
+          <div className="flex flex-wrap gap-2">{TRY.map((t) => <button key={t} className="rounded border border-line px-3 py-1.5 text-sm hover:border-accent" onClick={() => p.ask(t)}>{t}</button>)}</div>
+          {!config.set_up && <button className="mt-8 rounded border border-accent px-4 py-2 text-accent hover:bg-surface" onClick={() => void save({ set_up: true })}>I'm ready</button>}
         </>
       );
     case "You":
@@ -140,10 +240,8 @@ export function Settings(p: SettingsProps) {
         <>
           <Heading>Voice</Heading>
           {googleSwitch}
-          <Row title="My Google voice" about="Changes from the next conversation."><Pick label="My Google voice" value={config.google_voice} set={(v) => void save({ google_voice: v })} options={[["Charon", "Charon, informative"], ["Orus", "Orus, firm"], ["Algieba", "Algieba, smooth"], ["Iapetus", "Iapetus, clear"]]} /></Row>
+          {voiceRow}
           <Row title="How I answer" about="Aloud I keep it short. The written version has the details."><Pick label="How I answer" value={config.answer_mode} set={(v) => void save({ answer_mode: v as Config["answer_mode"] })} options={[["both", "Speak and write"], ["speak", "Speak only"], ["write", "Write only"]]} /></Row>
-          <Heading>Keys</Heading>
-          {shortcuts.map(([k, what]) => <Row key={k} title={k}><span className="text-sm">{what}</span></Row>)}
         </>
       );
     case "Screen":
@@ -151,10 +249,10 @@ export function Settings(p: SettingsProps) {
         <>
           <Heading>Over your desktop</Heading>
           <Row title="Where I appear" about="Drag me anywhere to choose your own spot."><Pick label="Where I appear" value={config.companion_place} set={(v) => void save({ companion_place: v })} options={[["bottom", "Bottom, in the middle"], ["bottom_right", "Bottom right"], ["top", "Top, in the middle"], ...(config.companion_place.includes(",") ? [[config.companion_place, "Where you dragged me"] as [string, string]] : [])]} /></Row>
-          <Row title="Stay on your desktop" about="Off means I only appear when you call me or I have something to show. Ctrl+Alt+H hides me and brings me back."><Switch label="Stay on your desktop" on={config.companion_stays} set={(on) => void save({ companion_stays: on })} /></Row>
+          <Row title="Stay on your desktop" about={`Off means I only appear when you call me or I have something to show. ${keysText(config.key_ask)} hides me and brings me back.`}><Switch label="Stay on your desktop" on={config.companion_stays} set={(on) => void save({ companion_stays: on })} /></Row>
           <Heading>Seeing your screen</Heading>
           <p className="pb-2 text-muted">I look only when you ask, and keep no pictures. Reading happens on this PC.</p>
-          <Row title="Let Google see it without asking" about="Google explains screens better than Gemma. While this is off, I ask you each time before anything on your screen goes to Google."><Switch label="Let Google see it without asking" on={config.screen_to_google} set={(on) => void save({ screen_to_google: on })} /></Row>
+          {seeing}
           <Heading>Recording</Heading>
           <p className="pb-2 text-muted">Saved in your Videos folder, under JARVIS. Never uploaded.</p>
           <Row title="Smoothness" about="More pictures per second look smoother and use more of the processor."><Pick label="Smoothness" value={String(config.recording_frames)} set={(v) => void save({ recording_frames: Number(v) })} options={[["10", "10, lightest"], ["20", "20, balanced"], ["30", "30, smoothest"]]} /></Row>
@@ -183,11 +281,12 @@ export function Settings(p: SettingsProps) {
             <Pick label="How much I may do alone" value={config.autonomy_mode} set={(v) => void save({ autonomy_mode: v as Config["autonomy_mode"] })} options={[["observer", "Ask before every change"], ["balanced", "Ask before deleting"]]} />
           </Row>
           <Row title="Save new memories" about="When you tell me something to keep."><Switch label="Save new memories" on={config.memory_enabled} set={(on) => void save({ memory_enabled: on })} /></Row>
-          <Row title="Motion" about="How much the main screen moves."><Pick label="Motion" value={config.animation} set={(v) => void save({ animation: v as Config["animation"] })} options={[["full", "Full"], ["reduced", "Reduced"], ["off", "Off"]]} /></Row>
+          <Row title="Actions in one long job" about="When they are used up, the job stops where it is, and you can let it go on."><Pick label="Actions in one long job" value={String(config.job_steps)} set={(v) => void save({ job_steps: Number(v) })} options={[...new Set([40, 80, 150, 300, 500, config.job_steps])].sort((a, b) => a - b).map((n) => [String(n), String(n)])} /></Row>
+          <Row title="Longest time for a job"><Pick label="Longest time for a job" value={String(config.job_minutes)} set={(v) => void save({ job_minutes: Number(v) })} options={[...new Set([10, 30, 60, 120, 240, config.job_minutes])].sort((a, b) => a - b).map((n) => [String(n), `${n} minutes`])} /></Row>
           <Row title="When you close this window" about="I stay in the system tray and over your desktop, so reminders and my keys still work. Choose Exit in the tray to quit." />
         </>
       );
-    case "Permissions": case "Memory": case "Day":
+    case "Permissions": case "Memory": case "Day": case "Knowledge": case "Hands":
       return <><Heading>{section}</Heading>{p.pages[section]}</>;
     case "History":
       return <><div className="flex items-baseline justify-between"><Heading>History</Heading>{tasks.length > 0 && <button className={link} onClick={p.clearHistory}>Clear history</button>}</div>{p.pages.History}</>;

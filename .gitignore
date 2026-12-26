@@ -6,3 +6,6 @@ src-tauri/gen/
 .env*
 # Private notes about the owner's computer.
 *.local.md
+public/hands/*.js
+public/hands/*.wasm
+tests/gallery/local/

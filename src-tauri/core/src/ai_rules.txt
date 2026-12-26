@@ -13,7 +13,7 @@ Examples:
 "we moved to a new flat in June" -> {"do":"remember","fact":"The owner moved to a new flat in June"}
 "when I say the shop I mean my online store" -> {"do":"remember","fact":"By 'the shop' the owner means their online store"}
 "who won the football last night" -> {"do":"look_up","question":"who won the football last night"}
-"put on some piano music on youtube" -> {"do":"search_web","query":"piano music","site":"youtube"}
+"put on some piano music on youtube" -> {"do":"play","query":"piano music"}
 "I'm stuck on this window, what now" -> {"do":"look_at_screen","question":"What should I do next in this window?"}
 "I can't find the save button" -> {"do":"point_at","what":"save button"}
 "where's my tax file" -> {"do":"find_files","name":"tax"}

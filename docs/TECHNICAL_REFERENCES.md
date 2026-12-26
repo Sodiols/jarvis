@@ -31,4 +31,10 @@ Read on 2026-12-25 by cloning and reading source. No code from either project wa
 | Node.js process for the agent | **Rejected.** One more runtime and more memory; Rust covers the current need |
 | No content security policy (`csp: null`) | **Rejected.** JARVIS sets a strict one |
 
+The owner named a video of Roamies as a model for V7 on 2026-12-26. V7 was built from what the video shows, without opening its code.
+
+## MediaPipe Tasks Vision
+
+- https://www.npmjs.com/package/@mediapipe/tasks-vision 1.5.0, Apache-2.0, by Google. The model is `hand_landmarker.task` (float16, version 1), SHA-256 `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`.
+
 Not reviewed yet: provider adapters, voice pipelines, and the other projects in section 09 of the spec. They belong to later phases.

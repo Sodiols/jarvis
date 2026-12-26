@@ -2,7 +2,7 @@
 use crate::{
     ai::{self, Brain},
     config::Config,
-    intent, job,
+    desktop, intent, job, knowledge,
     live::{self, Input, Output},
     record,
     resources::{Monitor, Snapshot},
@@ -58,6 +58,8 @@ pub struct Engine {
     conversation: Mutex<Option<mpsc::Sender<Input>>>,
     running: Mutex<HashMap<i64, Arc<Token>>>,
     listener: Listener,
+    /// Held while the owner's folders are being read.
+    reading: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,9 +85,19 @@ impl Engine {
             conversation: Mutex::default(),
             running: Mutex::default(),
             listener,
+            reading: Mutex::default(),
         });
         let weak = Arc::downgrade(&engine);
         thread::spawn(move || announce_reminders(weak));
+        // Later, so that starting stays quick.
+        let weak = Arc::downgrade(&engine);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(30));
+            let Some(engine) = weak.upgrade() else { return };
+            let _ = engine.read_knowledge();
+            drop(engine);
+            thread::sleep(Duration::from_secs(20 * 60));
+        });
         // Reading the Start menu takes a moment, so do it before the first request needs it.
         let apps = engine.desk.apps.clone();
         thread::spawn(move || apps.all().len());
@@ -272,6 +284,9 @@ impl Engine {
             .advance(id, Status::AwaitingApproval, to, change)?
             .ok_or("That request is no longer waiting for an answer.")?;
         self.tell(&task);
+        if approved && task.origin != "owner" && task.tool.as_deref() == Some("knowledge.ask") {
+            *lock(&self.desk.lent) = Some(std::time::Instant::now());
+        }
         if approved && task.origin != "owner" && task.tool.as_deref().is_some_and(|t| t.starts_with("screen.")) {
             *lock(&self.desk.shown) = Some(std::time::Instant::now());
         }
@@ -441,6 +456,42 @@ impl Engine {
             self.start(task);
         }
         Ok(())
+    }
+
+    /// Reads the chosen folders: what is new, changed or gone. One reading at a time.
+    pub fn read_knowledge(&self) -> Result<knowledge::Reading, String> {
+        let Ok(_alone) = self.reading.try_lock() else { return Err("I'm still reading your folders.".into()) };
+        let folders = self.config().knowledge_folders;
+        // A short rest after each document leaves the disk and the processor to the owner.
+        knowledge::refresh(&self.store, &folders, &Token::new(Duration::from_secs(60 * 60)), &|_, _| thread::sleep(Duration::from_millis(4)))
+    }
+
+    pub fn knowledge(&self) -> Result<Vec<knowledge::Folder>, String> {
+        self.config().knowledge_folders.iter().map(|f| self.store.folder(f)).collect()
+    }
+
+    /// Opens a document he has read, for a source in an answer. Nothing else can be opened this way.
+    pub fn open_document(&self, path: &str) -> Result<(), String> {
+        if !self.store.documents()?.iter().any(|d| d.path == path) {
+            return Err("I don't know that document.".into());
+        }
+        desktop::show_path(Path::new(path)).map_err(|e| format!("{e} The document is {path}."))
+    }
+
+    /// One line in one of Google's voices, as sound.
+    pub fn voice_sample(&self, voice: &str) -> Result<Vec<u8>, String> {
+        let config = Config { google_voice: voice.into(), ..self.config() };
+        config.validate()?;
+        if !self.google_ready(&config) {
+            return Err("Add your Google key first.".into());
+        }
+        let key = secrets::read(&self.key_name()).ok_or("Add your Google key first.")?;
+        live::sample(&key, voice, config.owner_name.trim())
+    }
+
+    /// Whether an earlier yes to Google reading documents still counts.
+    fn may_lend(&self) -> bool {
+        lock(&self.desk.lent).is_some_and(|at| at.elapsed() < Duration::from_secs(30 * 60))
     }
 
     pub fn can_think(&self) -> bool {
@@ -712,10 +763,11 @@ impl Reach<'_> {
         };
         let leak = seen.0 && seen.1 && address.is_some_and(|url| !web::harmless(&url) && !self.engine.found(&url));
         let screen = matches!(plan.tool, "screen.explain" | "screen.guide");
-        seen.0 |= screen || matches!(plan.tool, "memory.search" | "todo.list" | "project.list" | "project.status" | "project.handover" | "files.search" | "briefing");
-        seen.1 |= screen || matches!(plan.tool, "web.read" | "web.research");
+        let documents = plan.tool == "knowledge.ask";
+        seen.0 |= screen || documents || matches!(plan.tool, "memory.search" | "todo.list" | "project.list" | "project.status" | "project.handover" | "files.search" | "briefing");
+        seen.1 |= screen || documents || matches!(plan.tool, "web.read" | "web.research");
         drop(seen);
-        self.engine.begin(request, &plan, self.origin, leak || (screen && !config.screen_to_google && !self.engine.may_show())).map(|t| t.id)
+        self.engine.begin(request, &plan, self.origin, leak || (screen && !config.screen_to_google && !self.engine.may_show()) || (documents && !config.knowledge_to_google && !self.engine.may_lend())).map(|t| t.id)
     }
 }
 

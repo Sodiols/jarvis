@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type Config, type Content } from "./api.ts";
 import { Around } from "./Drawing.tsx";
-import { Link, Markdown } from "./Markdown.tsx";
+import { Markdown, Sources, type Source } from "./Markdown.tsx";
 import { applyLook } from "./power.ts";
 import { mergeTask, type Task } from "./state.ts";
 import type { VoiceState } from "./voice.ts";
@@ -114,11 +114,10 @@ function Answer({ id, words }: { id: number; words: { current: string } }) {
   }, [id]);
   const text = task ? task.result ?? task.progress ?? (task.error ? `${task.error} ${task.recovery ?? ""}` : "") : "";
   words.current = text;
-  const sources = ((task?.data?.["sources"] as { title: string; url: string }[] | undefined) ?? []).filter((s, i, all) => all.findIndex((o) => o.url === s.url) === i).slice(0, 8);
   return (
     <Around value={{ spoken, ask: (about) => void emit("ask", `Explain "${about}" from the drawing in more detail, with a drawing of that part.`) }}>
       <Markdown text={text} />
-      {sources.length > 0 && <div className="sources"><p className="text-muted">Sources</p>{sources.map((s, i) => <p key={s.url}>{i + 1}. <Link url={s.url}>{s.title}</Link></p>)}</div>}
+      <Sources list={task?.data?.["sources"] as Source[] | undefined} />
       {task?.evidence && <p className="mt-3 text-xs text-muted">{task.evidence}</p>}
     </Around>
   );

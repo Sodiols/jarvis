@@ -17,6 +17,7 @@ export function Approval({ task, tools, attempt }: { task: Task; tools: Tool[]; 
     if (task.tool === "memory.forget") void attempt(async () => setMemory((await api.memories("")).find(same)?.content));
     if (task.tool === "todo.delete") void attempt(async () => setMemory((await api.todos()).find(same)?.text));
   }, [task.id, task.tool, task.args, attempt]);
+  const documents = task.tool === "knowledge.ask" && task.origin !== "owner";
   const screen = task.args["may_look"] === true || (task.tool?.startsWith("screen.") && task.origin !== "owner");
   // The exact button, text or key, as found on the screen.
   const input = task.tool === "input.press" ? `Press "${task.args["label"]}"`
@@ -39,13 +40,14 @@ export function Approval({ task, tools, attempt }: { task: Task; tools: Tool[]; 
           {task.args["unsure"] === true && "I marked it on the screen, but I can't tell what it does. "}
           {task.args["covers"] === true && "For the next 10 minutes I'll also press other harmless things there without asking."}
           {task.risk === "destructive" && " This can't be undone."}
+          {documents && " Google will receive the passages of your documents that fit the question. Allow counts for the next 30 minutes."}
           {screen && " Google will receive a picture and the text of the window you are using. Allow counts for the next 30 minutes."}
         </p>
       </div>
       <div className="flex shrink-0 gap-2">
         {screen && <button className={button} onClick={() => void attempt(async () => { await emit("config", await api.changeConfig({ screen_to_google: true })); await api.decide(task.id, true); })}>Always allow</button>}
         <button className={button} onClick={() => void attempt(() => api.decide(task.id, false))}>No</button>
-        <button className={`${base} border-warn text-warn hover:bg-surface`} onClick={() => void attempt(() => api.decide(task.id, true))}>{screen || task.args["covers"] === true ? "Allow" : "Allow once"}</button>
+        <button className={`${base} border-warn text-warn hover:bg-surface`} onClick={() => void attempt(() => api.decide(task.id, true))}>{screen || documents || task.args["covers"] === true ? "Allow" : "Allow once"}</button>
       </div>
     </section>
   );

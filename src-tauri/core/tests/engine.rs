@@ -954,6 +954,86 @@ fn a_job_that_goes_in_circles_or_past_its_budget_stops() {
 }
 
 #[test]
+fn chosen_folders_are_read_kept_current_and_forgotten() {
+    use serde_json::json;
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let notes = rig.dir.join("notes");
+    fs::create_dir_all(notes.join("deep")).unwrap();
+    fs::create_dir_all(rig.dir.join("notes private")).unwrap();
+    fs::write(notes.join("launch.md"), "# Launch plan\nThe product launches on 14 March in Dhaka.\nThe wifi password is hunter2\n## Budget\nWe can spend 40,000 taka on advertising.\n").unwrap();
+    fs::write(notes.join("deep").join("copy of launch.md"), fs::read(notes.join("launch.md")).unwrap()).unwrap();
+    fs::write(notes.join("deep").join("tea.txt"), "Green tea is brewed at 80 degrees.").unwrap();
+    fs::write(notes.join("bad.pdf"), "%PDF broken").unwrap();
+    fs::write(rig.dir.join("notes private").join("diary.md"), "My secret launch thoughts.").unwrap();
+    assert!(rig.ask("what do my notes say about the launch").recovery.unwrap().contains("Settings, Knowledge"));
+    rig.configure(|c| c.knowledge_folders = vec![notes.display().to_string()]);
+    let r = rig.engine.read_knowledge().unwrap();
+    assert_eq!((r.new, r.copies, r.failed), (2, 1, 1), "{r:?}");
+    assert_eq!(rig.engine.read_knowledge().unwrap().same, 4, "nothing is read twice");
+    let known = rig.engine.knowledge().unwrap();
+    assert_eq!((known[0].documents, known[0].problems.len()), (4, 1));
+
+    // Without any AI he shows the passage itself, with its source.
+    let t = rig.ask("what do my notes say about advertising");
+    let text = t.result.unwrap();
+    assert!(text.contains("40,000 taka") && t.data.as_ref().unwrap()["sources"][0]["title"].as_str().unwrap().ends_with("launch.md"), "{text}");
+    let all = format!("{:?}", rig.ask("search my notes for launch password wifi").result);
+    assert!(all.contains("14 March") && !all.contains("hunter2") && !all.contains("diary") && !all.contains("secret"), "{all}");
+    assert!(rig.ask("search my notes for submarines").result.unwrap().contains("found nothing"));
+
+    // Google gets passages only after a yes, and may look for other words than the owner used.
+    let asked = typed_google(vec![
+        calls(&[("look_in_documents", json!({"question": "when is the release", "words": "launch ship date go live"}))]), says(json!([{"text": "On 14 March."}])),
+    ]);
+    rig.engine.set_google_key(Some("pretend-key-000000000010")).unwrap();
+    let id = rig.engine.submit("when is our release date according to my own papers").unwrap().id;
+    let end = Instant::now() + Duration::from_secs(10);
+    let question = loop {
+        if let Some(t) = rig.engine.tasks().unwrap().into_iter().find(|t| t.status == Status::AwaitingApproval) { break t }
+        assert!(Instant::now() < end, "it never asked");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(question.tool.as_deref(), Some("knowledge.ask"));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    rig.engine.decide(question.id, true).unwrap();
+    assert_eq!(rig.wait(id).status, Status::Completed);
+    assert!(asked.lock().unwrap()[1].1.to_string().contains("14 March"));
+    rig.engine.set_google_key(None).unwrap();
+
+    // Changes, deletions and a folder that is no longer chosen.
+    fs::write(notes.join("deep").join("tea.txt"), "Black tea is brewed at 100 degrees, for four minutes.").unwrap();
+    fs::remove_file(notes.join("launch.md")).unwrap();
+    let r = rig.engine.read_knowledge().unwrap();
+    assert_eq!((r.new, r.gone), (1, 1), "{r:?}");
+    assert!(rig.ask("search my notes for black tea").result.unwrap().contains("four minutes"));
+    assert!(rig.ask("search my notes for advertising").result.unwrap().contains("40,000"), "the copy takes over what the original said");
+    assert!(rig.engine.open_document(&rig.dir.join("notes private").join("diary.md").display().to_string()).is_err());
+    rig.configure(|c| c.knowledge_folders = vec![]);
+    rig.engine.read_knowledge().unwrap();
+    rig.configure(|c| c.knowledge_folders = vec![rig.dir.join("nowhere").display().to_string()]);
+    assert!(rig.ask("search my notes for tea").result.unwrap().contains("found nothing"), "what is forgotten is gone");
+}
+
+#[test]
+fn looking_back_and_the_new_abilities_follow_the_rules() {
+    let rig = Rig::new();
+    rig.ask("add task buy oranges");
+    rig.ask("remember that my locker is blue");
+    let t = rig.ask("what did you do earlier");
+    assert!(t.result.as_deref().unwrap().contains("buy oranges") && !t.result.unwrap().contains("locker"), "memories stay out, so forgetting them is complete");
+    // The camera has to be allowed in the settings first, whoever asks.
+    let t = rig.ask("start hand control");
+    assert!(t.status == Status::Failed && t.recovery.unwrap().contains("Hands"));
+    rig.configure(|c| c.hands_enabled = true);
+    assert_eq!(rig.ask("start hand control").status, Status::Completed);
+    assert_eq!(rig.ask("turn off the camera").status, Status::Completed);
+    assert_eq!(rig.ask("put it on the left").status, Status::Completed);
+    assert!(rig.ask("open zzqqx.invalidname in a panel").status != Status::Blocked);
+    assert!(rig.engine.live_text("my password is hunter2").is_err());
+}
+
+#[test]
 fn closing_an_app_always_asks() {
     let rig = Rig::new();
     let t = rig.engine.submit("close calculator").unwrap();

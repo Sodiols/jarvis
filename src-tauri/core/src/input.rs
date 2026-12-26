@@ -285,6 +285,34 @@ pub fn mouse(window: &Window, at: POINT, how: &How, to: Option<POINT>, steps: i3
     if sent { Ok(()) } else { Err(no("Windows blocked the mouse.", "The program may be running as administrator. Do that step yourself.")) }
 }
 
+/// Whether a hand in the air is holding the mouse button down.
+static HAND_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mouse, worked by the owner's own hand in front of the camera. Not for an AI: only the hand window calls this.
+pub fn by_hand(at: POINT, act: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _pixels = Pixels::real();
+    unsafe { SetCursorPos(at.x, at.y) }.map_err(|e| format!("Windows would not move the pointer: {}", e.message()))?;
+    let done = match act {
+        "move" => true,
+        // Programs only notice a drag when movement is reported too.
+        "drag" => emit(&[wheel(MOUSEEVENTF_MOVE, 0)]),
+        "down" => HAND_DOWN.swap(true, SeqCst) || emit(&[wheel(MOUSEEVENTF_LEFTDOWN, 0)]),
+        "up" => !HAND_DOWN.swap(false, SeqCst) || emit(&[wheel(MOUSEEVENTF_LEFTUP, 0)]),
+        "scroll up" => emit(&[wheel(MOUSEEVENTF_WHEEL, 120)]),
+        "scroll down" => emit(&[wheel(MOUSEEVENTF_WHEEL, -120)]),
+        _ => return Err("A hand can't do that.".into()),
+    };
+    if done { Ok(()) } else { Err("Windows blocked the hand. The program in front may be running as administrator.".into()) }
+}
+
+/// Lets go of the button if a hand still held it, such as when the camera is switched off in the middle of a drag.
+pub fn hand_gone() {
+    if HAND_DOWN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        emit(&[wheel(MOUSEEVENTF_LEFTUP, 0)]);
+    }
+}
+
 /// The text on the clipboard. Only read when the owner asks to paste.
 pub fn clipboard() -> Option<String> {
     use windows::Win32::System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, Memory::{GlobalLock, GlobalSize, GlobalUnlock}};

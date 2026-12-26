@@ -163,7 +163,7 @@ fn make(handle: &AppHandle, content: Value) -> Result<(), String> {
         let glass = config.as_ref().is_some_and(|c| c.glass && c.performance != "low");
         let mut b = look(WebviewWindowBuilder::new(handle, &label, WebviewUrl::App("index.html?panel".into()))).decorations(false).transparent(true).shadow(false).focusable(kind != "answer");
         if glass {
-            b = b.effects(WindowEffectsConfig { effects: vec![WindowEffect::Acrylic], state: None, radius: None, color: Some(tauri::window::Color(5, 13, 25, 178)) });
+            b = b.effects(WindowEffectsConfig { effects: vec![WindowEffect::Acrylic], state: None, radius: None, interactive: false, color: Some(tauri::window::Color(5, 13, 25, 178)) });
         }
         b.build()
     };
@@ -282,6 +282,11 @@ fn act_on(handle: &AppHandle, label: &str, what: &str) -> bool {
 
 /// A panel's window is gone, however that came about.
 pub fn gone(handle: &AppHandle, label: &str) {
+    if label == "hands" {
+        jarvis_core::input::hand_gone();
+        let _ = handle.emit("stage", false);
+        return;
+    }
     if let Some(panels) = handle.try_state::<Panels>() {
         let mut inner = panels.lock();
         if let Some(i) = inner.list.iter().position(|p| p.label == label) {
@@ -431,6 +436,61 @@ pub fn panel_move(handle: AppHandle, label: String, x: i32, y: i32, w: u32, h: u
 pub fn panel_close(handle: AppHandle, label: String) -> bool {
     let known = handle.state::<Panels>().lock().list.iter().any(|p| p.label == label);
     known && act_on(&handle, &label, "close")
+}
+
+/// Opens the hand window, or closes it, which also turns the camera off.
+pub fn hands(handle: &AppHandle, mode: &str) {
+    let (handle, mode) = (handle.clone(), mode.to_string());
+    std::thread::spawn(move || {
+        if let Some(old) = handle.get_webview_window("hands") {
+            let _ = old.close();
+            // The camera has to be let go of before another window can take it.
+            for _ in 0..40 {
+                if handle.get_webview_window("hands").is_none() { break }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if mode == "off" || !config(&handle).is_some_and(|c| c.hands_enabled) {
+            return;
+        }
+        let air = mode == "air";
+        let Some((area, scale)) = working_screen(&handle) else { return };
+        let b = WebviewWindowBuilder::new(&handle, "hands", WebviewUrl::App(format!("index.html?hands-{mode}").into()))
+            .title("JARVIS hands").decorations(false).skip_taskbar(!air).always_on_top(!air).focusable(air).focused(air).theme(Some(tauri::Theme::Dark))
+            .inner_size(if air { 1280.0 } else { 248.0 }, if air { 800.0 } else { 186.0 }).visible(false);
+        match b.build() {
+            Ok(w) => {
+                let small = ((248.0 * scale) as i32, (186.0 * scale) as i32);
+                let _ = w.set_position(PhysicalPosition { x: area.left + if air { 0 } else { 14 }, y: if air { area.top } else { area.bottom - small.1 - 14 } });
+                if air { let _ = w.set_fullscreen(true); }
+                let _ = w.show();
+            }
+            Err(e) => drop(handle.emit("problem", format!("The hand window could not be opened: {e}"))),
+        }
+    });
+}
+
+#[tauri::command(async)]
+pub fn hands_open(handle: AppHandle, mode: String) {
+    hands(&handle, if mode == "air" { "air" } else { "desk" });
+}
+
+#[tauri::command(async)]
+pub fn hands_close(handle: AppHandle) {
+    hands(&handle, "off");
+}
+
+/// Moves the mouse to a part of the screen, from 0 to 1. Works only for the hand window, and only while hand control is on.
+#[tauri::command(async)]
+pub fn hand_mouse(window: WebviewWindow, handle: AppHandle, x: f64, y: f64, act: String) -> Result<(i32, i32), String> {
+    if window.label() != "hands" || !config(&handle).is_some_and(|c| c.hands_enabled && !c.automation_paused) {
+        return Err("Hand control is off.".into());
+    }
+    let m = window.current_monitor().ok().flatten().ok_or("Windows lists no screen.")?;
+    let part = |v: f64, from: i32, size: u32| from + (v.clamp(0.0, 1.0) * f64::from(size - 1)) as i32;
+    let (px, py) = (part(x, m.position().x, m.size().width), part(y, m.position().y, m.size().height));
+    jarvis_core::input::by_hand(windows::Win32::Foundation::POINT { x: px, y: py }, &act)?;
+    Ok((px, py))
 }
 
 /// Lets a small companion glide to a point and back, or follow the mouse. Runs only while it is needed.

@@ -6,7 +6,7 @@ import { Character } from "./Character.tsx";
 import { look } from "./Core.tsx";
 import { Icon } from "./Hud.tsx";
 import { JobCard } from "./JobCard.tsx";
-import { drawingIn, Link, Markdown } from "./Markdown.tsx";
+import { drawingIn, Markdown, Sources, type Source } from "./Markdown.tsx";
 import { copyable } from "./Panel.tsx";
 import { applyLook } from "./power.ts";
 import { hush } from "./speech.ts";
@@ -31,6 +31,8 @@ export function Companion() {
   const [kept, setKept] = useState(false);
   const [closed, setClosed] = useState(0);
   const [over, setOver] = useState(false);
+  /** The hand window is open and shows the answers, so no panel is needed. */
+  const [stage, setStage] = useState(false);
   /** The program he is working in right now, for a moment. */
   const [place, setPlace] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -52,11 +54,11 @@ export function Companion() {
   const floats = !!readable && (mode !== "full" || !!drawingIn(readable.result ?? readable.progress ?? ""));
   const opened = useRef(0);
   useEffect(() => {
-    if (!readable || !floats || opened.current === readable.id) return;
+    if (!readable || !floats || stage || opened.current === readable.id) return;
     opened.current = readable.id;
     const text = readable.result ?? readable.progress ?? "", title = text.match(/^\s*title:\s*(.+)$/m)?.[1] ?? text.match(/^#{1,3}\s+(.+)$/m)?.[1];
     void api.openPanel(readable.id, title ?? (readable.origin === "live" ? "Explained" : readable.request));
-  }, [readable, floats]);
+  }, [readable, floats, stage]);
   const show = floats ? undefined : readable;
   const words = show ? show.result ?? show.progress ?? `${show.error} ${show.recovery ?? ""}` : "";
 
@@ -91,6 +93,7 @@ export function Companion() {
       listen<boolean>("companion", ({ payload }) => { setTyping(payload); if (payload) setTimeout(() => { input.current?.focus(); input.current?.select(); }, 60); }),
       listen<string>("problem", ({ payload }) => setProblem(payload)),
       listen("hush", () => hush()),
+      listen<boolean>("stage", ({ payload }) => setStage(payload)),
       listen<string>("ask", ({ payload }) => void ask.current(payload)),
       listen<string>("at", ({ payload }) => { if (payload) setPlace(payload); }),
     ];
@@ -174,7 +177,6 @@ export function Companion() {
     : step ? (step.origin === "owner" && isWritten(step) ? step.request : step.progress ?? step.request)
     : recent ? recent.result ?? recent.error ?? "" : "";
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-  const sources = ((show?.data?.["sources"] as { title: string; url: string }[] | undefined) ?? []).filter((s, i, all) => all.findIndex((o) => o.url === s.url) === i).slice(0, 8);
   const pressed = voice.mic === "listening" || voice.mic === "live" || voice.mic === "connecting";
   const small = (label: string, path: string, press: () => void, on = false) => (
     <button type="button" className="pill-button" aria-label={label} title={label} aria-pressed={on} onClick={press}>
@@ -276,7 +278,7 @@ export function Companion() {
           </header>
           <div className="sheet-body">
             <Markdown text={words} />
-            {sources.length > 0 && <div className="sources"><p className="text-muted">Sources</p>{sources.map((s, i) => <p key={s.url}>{i + 1}. <Link url={s.url}>{s.title}</Link></p>)}</div>}
+            <Sources list={show.data?.["sources"] as Source[] | undefined} />
             {show.completed_at !== null && <p className="mt-3 text-xs text-muted">{show.evidence}</p>}
           </div>
         </section>

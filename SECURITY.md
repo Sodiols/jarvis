@@ -6,15 +6,23 @@ Accounts, production systems and published releases need the owner's own go-ahea
 
 | Risk | Tools | Observer | Balanced | Autonomous |
 |---|---|---|---|---|
-| Read only | system status, file search, memory search, task list, briefing, project list and status, looking things up, reading a public page, reading the screen, highlights, stop | Runs | Runs | Runs |
-| Low risk | open an app, website, folder, project or the newest file, press or type in another program, change a window or the volume, start or pause a recording, save memory, add, finish or reopen a task, write a handover | Asks | Runs | Runs |
+| Read only | system status, file search, memory search, task list, briefing, project list and status, looking things up, reading a public page, reading the screen, chosen documents, highlights, looking back, stop | Runs | Runs | Runs |
+| Low risk | open an app, website, folder, project or the newest file, press, type or use the mouse in another program, a long job, a floating panel, playing a video, starting hand control, change a window or the volume, start or pause a recording, save memory, add, finish or reopen a task, write a handover | Asks | Runs | Runs |
 | Destructive | forget memory, delete task, clear history, close a window | Asks | Asks | Asks |
 
 - **Pressing and typing in other programs** always asks first for anything labelled like Send, Buy, Delete, Allow, Install or Sign in, for "OK" and "Yes" when the question on screen is about such a thing, and for text with several lines, because Enter sends messages. The label decides, so a button with a harmless name that does harm would get through.
 - **When Google chose the press**, the owner is asked too. unless the owner had just said the label, text or key in so many words. One yes covers its other harmless presses in that program for 10 minutes. Text Google came up with itself is asked every time, in full.
+- **Things without a name** are found by showing Google the window, after the same yes as any other look. When it can't be told what something does, the place is outlined and the owner is asked. The yes counts for that place only, and not if it looks different by then. Double-clicking in File Explorer is refused, because it can start programs. Dragging there asks.
+- **Pasting** always asks and shows the text. Text that looks like a secret is never pasted.
+- **Long jobs** use the same actions with the same questions. They wait while the owner uses the mouse or keyboard, stop when they go in circles, and end after a set number of actions or minutes. Ctrl+Alt+End, which can be changed, stops everything at once: jobs, mouse, recording, talking and the camera.
 - **Never:** terminals, the Run box, Windows search, system tools, password managers, password fields and address bars. Programs running as administrator refuse JARVIS by themselves.
 - There is no tool for shell commands or programs from a path. Apps can only be opened from the Start menu's own list, and files only when they are of a kind that just shows something.
 - **The screen** is read only when asked, on this PC, and no picture is kept. Before Google gets a picture or the text of a window, the owner has to press Allow. That counts for 30 minutes, or until "stop everything". "Always allow", or the switch under Screen, ends the questions. Text that looks like a secret is left out, and then no picture is sent either. Text inside pictures can still slip through.
+- **Documents:** only folders the owner chose, never changed, and links out of them are not followed. Their text is indexed in the same database as everything else. Lines that look like secrets are left out. Before passages go to Google the owner has to press Allow, which counts for 30 minutes, unless "Let Google use them without asking" is on.
+- **Camera:** off until hand control is switched on in Settings, then on only while the hand window is open, which shows a green light. Hands are found on this PC by a program that comes with JARVIS. No picture is kept or sent. In the full-screen hand window the microphone also listens for a clap; that sound goes nowhere.
+- **Hands as the mouse** are the owner's own hands, so they are not asked about. Only the hand window can do this, and only while hand control is on. The button is let go of when the hand or the window is gone.
+- **Floating web pages** run in JARVIS's own browser without the owner's sign-ins. They get none of JARVIS's commands and can only go to web addresses.
+- **Live windows** are drawn by Windows itself and nothing is copied. A click there is passed to the real window, except to those that are off limits.
 - **Recordings** need a request, always show a sign with a stop button, stay in Videos, JARVIS, and are never uploaded. Sound is off until switched on in Settings.
 - **Public pages** are read only over https, never from this computer or the home network, and without any sign-in.
 - **The AI can only propose actions from this list.** It is held to the same approvals, and can misunderstand: a wrong low-risk action, such as a wrong memory or task, can happen without asking. Its replies say what was saved so mistakes are visible. Observer mode asks before every change.
@@ -40,6 +48,8 @@ Requests that look like they contain a password, key or token are refused before
 ## Known gaps
 
 - Forgetting a memory erases it and the record of saving it. If the AI repeated it in another reply, that reply stays until you clear the history.
+- A person or picture in front of the camera can make gestures too. Hand control is for when the owner sits there.
+- What Google says about a picture can be wrong, also about what a button does. Names that sound like sending, buying or deleting always ask.
 - JARVIS trusts the files in `D:\sayem\jarvis-ai`. They were checked against published checksums when downloaded, not at every start.
 - The app is unsigned.
 - On 2026-12-25 all 461 Rust crates and all npm packages were checked against public advisories: no known vulnerabilities. `zbus_names`, `zvariant` and `zvariant_derive` are marked unmaintained; they belong to Tauri's Linux support and are not in the Windows build.

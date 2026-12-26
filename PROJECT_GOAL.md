@@ -24,7 +24,7 @@ What each shows, and where JARVIS stands, is in [VIDEO_FEATURE_MATRIX.md](VIDEO_
 | 12 | Live views | Real web pages and real windows in floating panels. Not still pictures |
 | 13 | Memory | "Continue what you were doing", "open that again", "do the same for the rest" |
 | 14 | Look | Sophisticated and original. No clutter, no decoration without meaning |
-| 15 | Speed | This laptop: Ryzen 5 7535U, 15.3 GB with about 3.5 GB free, integrated graphics. Low-resource mode, nothing heavy while idle |
+| 15 | Speed | A laptop with integrated graphics and little free memory. Low-resource mode, nothing heavy while idle |
 | 16 | Safety | Everything in SECURITY.md stays. Asks before sending, publishing, buying, paying, deleting, sharing, account changes. No shell commands. An emergency stop |
 | 17 | Tests | Real tests. A thing that needs hardware is not "verified" until tried on it |
 

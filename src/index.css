@@ -258,3 +258,43 @@ html[data-glass="true"][data-power="low"] .p-root { background: #050d19f2; }
 .mini[data-mode="cursor"] .bubble { max-width: 15rem; padding: 0.3rem 0.65rem; font-size: 13px; }
 .mini-tools { display: flex; align-items: center; gap: 0.15rem; padding: 0.2rem 0.4rem; border: 1px solid var(--color-edge); border-radius: 2rem; background: #06101ff5; }
 .mini-tools .talk { width: 2.1rem; height: 2.1rem; border-width: 1.5px; }
+
+/* ---- Choosing a look ---- */
+.looks { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.6rem; }
+.looks button { display: grid; justify-items: center; align-content: start; gap: 0.15rem; padding: 0.8rem 0.7rem; border: 1.5px solid transparent; border-radius: 10px; text-align: center; }
+.looks button:hover { background: #0a162680; }
+.looks button[aria-checked="true"] { border-color: var(--color-accent); background: var(--color-surface); }
+.looks strong { font-weight: 600; }
+.looks span { font-size: 0.85em; color: var(--color-muted); }
+
+/* ---- Hands in the air ---- */
+.air { position: fixed; inset: 0; overflow: hidden; background: #02050a; }
+.air-picture video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; transform: scaleX(-1); }
+.air[data-mode="air"] .air-picture::after { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse 60% 75% at 50% 55%, transparent 40%, #02050a99); }
+.air-hands, .air-arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.air-arrows path { fill: none; stroke: #ffffffd0; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.air-arrows text { fill: #fff; font-size: 14px; paint-order: stroke; stroke: #02050ab0; stroke-width: 5px; }
+.air-pane { position: absolute; left: 0; top: 0; display: grid; align-content: center; justify-items: center; border-radius: 12px; color: #fff; font-size: clamp(15px, 1.35vw, 24px); font-weight: 500; line-height: 1.3; text-align: center; background: linear-gradient(155deg, #ffffff2e, #0a162466 45%, #0a162499); box-shadow: inset 0 1px 0 #ffffff70, inset 0 0 0 1px #ffffff2b, 0 12px 34px #00000060; backdrop-filter: blur(14px) saturate(1.3); will-change: transform; animation: air-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+[data-power="low"] .air-pane { backdrop-filter: none; background: #0a1624e0; }
+.air-pane[data-held="true"] { box-shadow: inset 0 1px 0 #ffffffb0, inset 0 0 0 1.5px #69ddf5, 0 20px 50px #00000080; }
+.air-pane[data-kind="screen"] { padding: 0; overflow: hidden; background: #000; }
+.air-pane video { width: 100%; height: 100%; object-fit: contain; }
+.air-pane[data-kind="drawing"] { padding: 12px; overflow: hidden; background: #050d19d9; }
+.air-pane .drawing { width: 100%; }
+@keyframes air-in { from { opacity: 0; } }
+.air-title { position: absolute; left: 26px; top: 22px; padding: 0.35rem 1rem; border-radius: 9px; background: #0a162499; box-shadow: inset 0 0 0 1px #ffffff24; font-weight: 600; }
+.air-title span { font-weight: 400; color: #b9c7d3; }
+.air-light { position: absolute; left: 26px; bottom: 20px; display: flex; align-items: center; gap: 0.5rem; padding: 0.2rem 0.7rem; border-radius: 1rem; background: #02050ab0; font-size: 13px; }
+.air-light i { width: 9px; height: 9px; border-radius: 50%; background: var(--color-muted); }
+.air-light[data-on="true"] i { background: #57e389; box-shadow: 0 0 0 3px #57e38940; }
+.air-help, .air-words { position: absolute; left: 50%; translate: -50%; max-width: 72vw; text-align: center; text-shadow: 0 1px 4px #000; }
+.air-help { bottom: 20px; font-size: 13px; color: #d5e0e9; }
+.air-words { bottom: 58px; font-size: 20px; }
+.air-trouble { position: absolute; left: 50%; top: 70px; translate: -50%; max-width: 40rem; padding: 0.6rem 1.1rem; border-radius: 8px; background: #2a1508; color: var(--color-warn); }
+.air-off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 1rem; padding: 2rem; text-align: center; }
+.air-off button { padding: 0.5rem 1.2rem; border: 1px solid var(--color-accent); border-radius: 6px; color: var(--color-accent); }
+.air-end { position: absolute; right: 14px; top: 12px; width: 2.3rem; height: 2.3rem; border-radius: 50%; background: #02050a99; }
+.air-end:hover { background: var(--color-bad); }
+.air[data-mode="desk"] .air-light { left: 8px; bottom: 7px; font-size: 12px; }
+.air[data-mode="desk"] .air-end { right: 6px; top: 6px; width: 1.6rem; height: 1.6rem; font-size: 12px; }
+.air[data-mode="desk"] .air-trouble, .air[data-mode="desk"] .air-off { inset: auto 6px 34px; translate: none; padding: 0.4rem; font-size: 12px; }

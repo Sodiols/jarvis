@@ -64,6 +64,22 @@ pub fn search(query: &str, place: &str) -> (String, &'static str) {
     (format!("{start}{}", escape(query)), name)
 }
 
+/// The first video YouTube finds, so that it can be played and not only searched for.
+pub fn first_video(query: &str) -> Option<(String, String)> {
+    let page = agent().get(format!("https://www.youtube.com/results?search_query={}&hl=en", escape(query))).call().ok()?.into_body().with_config().limit(6 << 20).read_to_string().ok()?;
+    video_in(&page)
+}
+
+/// Advertisements and channels come before the first real result, so only the part that describes a video counts.
+fn video_in(page: &str) -> Option<(String, String)> {
+    const VIDEO: &str = "\"videoRenderer\":{\"videoId\":\"";
+    const TITLE: &str = "\"title\":{\"runs\":[{\"text\":";
+    let part = &page[page.find(VIDEO)? + VIDEO.len()..];
+    let id: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+    let title = part.find(TITLE).and_then(|i| serde_json::Deserializer::from_str(&part[i + TITLE.len()..]).into_iter::<String>().next()?.ok()).unwrap_or_default();
+    (id.len() == 11).then_some((id, title.chars().take(100).collect()))
+}
+
 pub fn escape(text: &str) -> String {
     text.bytes().map(|b| match b {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -211,6 +227,15 @@ pub fn wikipedia(question: &str) -> Result<(String, Value), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_first_video_and_only_a_video() {
+        let page = r#"{"adSlotRenderer":{"videoId":"AAAAAAAAAAA"}},{"channelRenderer":{}},{"videoRenderer":{"videoId":"dQw4w9WgXcQ","thumbnail":{},"title":{"runs":[{"text":"Calm \"ambient\" mix"}]}}}"#;
+        assert_eq!(video_in(page), Some(("dQw4w9WgXcQ".into(), "Calm \"ambient\" mix".into())));
+        for bad in ["", r#""videoRenderer":{"videoId":""#, r#""videoRenderer":{"videoId":"../../x","title""#] {
+            assert_eq!(video_in(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn knows_sites_and_writes_searches_correctly() {

@@ -31,6 +31,17 @@ Google (live.rs, google.rs) --> Reach ---->  2. intent.rs: fixed phrases -> one 
 | `core/src/input.rs` | Pressing, typing and keys in other programs, and what is off limits |
 | `core/src/marks.rs` | Highlights: one small layered window that clicks pass through |
 | `core/src/record.rs` | Screen recording to MP4 with Windows Media Foundation |
+| `core/src/job.rs`, `job_rules.txt` | Long jobs: plan, checkpoints, pausing, budgets, going in circles |
+| `core/src/sight.rs` | Finding things by looking, everything with the mouse, selecting text |
+| `core/src/knowledge.rs` | Reads chosen folders into an index, and finds passages |
+| `core/src/mirror.rs` | Live views of other windows, drawn by Windows' compositor |
+| `core/src/drawing_rules.txt` | How both of Google's sides are told to draw |
+| `src-tauri/src/panels.rs` | Floating panels and the hand window: opening, placing, moving. Following the mouse |
+| `src/draw.ts`, `Drawing.tsx` | Drawings: reading the plain lines, layout, and showing them step by step |
+| `src/Panel.tsx` | What is inside a floating panel |
+| `src/Character.tsx` | The five characters, drawn in code |
+| `src/gestures.ts`, `stage.ts`, `music.ts` | Hands to gestures, what gestures do to panes, strings in the air. No page or camera in them, so they are tested alone |
+| `src/tracker.ts`, `Stage.tsx`, `HandsPage.tsx` | The camera, the hand window, and its settings |
 | `core/src/web.rs` | Site names, search addresses, public pages as text, Wikipedia |
 | `src/Companion.tsx`, `voice.ts` | The small window over the desktop. It owns the microphone and the voice |
 | `src/Markdown.tsx`, `text.ts` | Written answers: headings, tables, code, formulas, diagrams |
@@ -91,4 +102,16 @@ A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL`
 44. **It runs inside JARVIS, not in a separate helper process.** Windows' time limits already keep a frozen program from freezing JARVIS.
 45. **Chrome describes a page only after being asked what is at a point inside it.** Asking for the whole window returns the frame alone, however often it is asked. See `walk` in `screen.rs`.
 
-Not built, because nothing uses them yet: resuming a list of steps after a restart, and automatic retries.
+46. **Drawings are plain lines, not graphics.** The AI writes "A -> B: yes" and JARVIS draws it. Every line fits a fixed pattern or is skipped, so a hostile page can't put code or pictures into an answer, and every drawing looks like JARVIS. A drawing library would have been megabytes and would have needed raw HTML.
+47. **Drawings light up with the speech** by comparing what can be heard by now with the names in the drawing. Google doesn't say which word belongs to which part.
+48. **A changed drawing is written again in full.** Boxes with the same name keep their place, so only what is new appears.
+49. **A long job's state is in its task's data**, written after every action. A restart, another model or a conversation that got too long all go on from there. Nothing resumes by itself: the owner says so.
+50. **A job stays with one model for as long as it answers**, because another can't read its signed notes.
+51. **Jobs keep out of the owner's way** by waiting for the mouse and keyboard to be still for 1.3 seconds, and give the owner's window back afterwards.
+52. **Each floating panel is a real window**, not a part of one see-through window over the whole screen. Nothing invisible ever catches a click.
+53. **Live windows use DWM thumbnails.** They cost next to nothing. Copying pictures 20 times a second would not.
+54. **Searching documents uses SQLite's word index, and the AI adds synonyms** to the question. A separate model for meaning would take a few hundred megabytes of memory this laptop doesn't have. If answers miss too much, that is the next step.
+55. **Hands are tracked by Google's MediaPipe**, which runs in the window without the internet. It is loaded only when the hand window opens. It is timed on the graphics chip and, when that is slow, on the processor, and the quicker one stays.
+56. **Beside the mouse, clicks go through him**, except while something waits for an answer.
+
+Not built, because nothing uses them yet: resuming a list of fixed steps after a restart.

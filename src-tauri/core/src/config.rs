@@ -88,12 +88,16 @@ pub struct Config {
     pub key_stop: String,
     /// Folders whose documents he has read, and may look things up in. He never changes them.
     pub knowledge_folders: Vec<String>,
+    /// Let Google read passages of those documents without asking each time.
+    pub knowledge_to_google: bool,
     /// The camera and hand control. The camera is only on while the hand window is open.
     pub hands_enabled: bool,
     /// How far the pointer goes for a movement of the hand, in percent.
     pub hands_speed: u32,
     /// How close thumb and finger must be to count as a pinch, in percent of the usual.
     pub hands_pinch: u32,
+    /// The part of the camera picture that reaches the whole screen: left, top, right and bottom, from 0 to 1.
+    pub hands_area: String,
     /// Whether the first steps have been gone through.
     pub set_up: bool,
     /// Pictures per second in screen recordings.
@@ -160,9 +164,11 @@ impl Default for Config {
             key_ask: "ctrl+alt+h".into(),
             key_stop: "ctrl+alt+end".into(),
             knowledge_folders: vec![],
+            knowledge_to_google: false,
             hands_enabled: false,
             hands_speed: 100,
             hands_pinch: 100,
+            hands_area: "0.16,0.14,0.84,0.76".into(),
             set_up: false,
             recording_frames: 20,
             record_microphone: false,
@@ -231,6 +237,10 @@ impl Config {
         }
         if !(25..=300).contains(&self.hands_speed) || !(50..=180).contains(&self.hands_pinch) {
             return Err("That hand setting is out of range.".into());
+        }
+        let area: Vec<f64> = self.hands_area.split(',').filter_map(|n| n.parse().ok()).collect();
+        if !matches!(area.as_slice(), &[l, t, r, b] if l >= 0.0 && t >= 0.0 && r <= 1.0 && b <= 1.0 && r - l >= 0.1 && b - t >= 0.1) {
+            return Err("That hand area can't be used. Calibrate again.".into());
         }
         if !(5..=30).contains(&self.recording_frames) {
             return Err("Recordings can have 5 to 30 pictures per second.".into());

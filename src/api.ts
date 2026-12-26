@@ -24,9 +24,11 @@ export interface Config {
   key_ask: string;
   key_stop: string;
   knowledge_folders: string[];
+  knowledge_to_google: boolean;
   hands_enabled: boolean;
   hands_speed: number;
   hands_pinch: number;
+  hands_area: string;
   job_steps: number;
   job_minutes: number;
   set_up: boolean;
@@ -113,6 +115,12 @@ export type Content =
   | { kind: "window"; handle: number; title: string }
   | { kind: "picture"; path: string; title: string };
 
+/** A floating panel and its place on the desktop, in real pixels. */
+export interface FloatingPanel { label: string; kind: string; title: string; x: number; y: number; w: number; h: number }
+
+/** What he knows from one chosen folder. */
+export interface KnownFolder { path: string; documents: number; passages: number; problems: [string, string][]; missing: boolean }
+
 /** Where a long job stands. */
 export interface Job { goal: string; steps: { text: string; seen: string }[]; notes: string[]; log: string[]; used: number; most: number; now: string; paused: boolean }
 
@@ -125,6 +133,12 @@ export const api = {
   panelMirror: (x: number, y: number, w: number, h: number, visible: boolean) => invoke<[number, number] | null>("panel_mirror", { x, y, w, h, visible }),
   panelTouch: (x: number, y: number, how: string, steps = 1) => invoke<void>("panel_touch", { x, y, how, steps }),
   panelPicture: () => invoke<ArrayBuffer>("panel_picture"),
+  panels: () => invoke<FloatingPanel[]>("panels"),
+  panelMove: (label: string, x: number, y: number, w: number, h: number) => invoke<void>("panel_move", { label, x, y, w, h }),
+  panelClose: (label: string) => invoke<boolean>("panel_close", { label }),
+  handsOpen: (mode: "air" | "desk") => invoke<void>("hands_open", { mode }),
+  handsClose: () => invoke<void>("hands_close"),
+  handMouse: (x: number, y: number, act: string) => invoke<[number, number]>("hand_mouse", { x, y, act }),
   companionHold: (on: boolean) => invoke<void>("companion_hold", { on }),
   boot: () => invoke<Boot>("boot"),
   submit: (request: string) => invoke<Task>("submit", { request }),
@@ -136,6 +150,11 @@ export const api = {
   setGoogleKey: (key: string | null) => invoke<Config>("set_google_key", { key }),
   liveStart: (events: Channel<any>) => invoke<void>("live_start", { events }),
   liveSound: (pcm: Uint8Array) => invoke<boolean>("live_sound", pcm),
+  voiceSample: (voice: string) => invoke<ArrayBuffer>("voice_sample", { voice }),
+  knowledge: () => invoke<KnownFolder[]>("knowledge"),
+  readKnowledge: () => invoke<{ new: number; same: number; gone: number; failed: number; copies: number }>("read_knowledge"),
+  addKnowledgeFolder: () => invoke<Config | null>("add_knowledge_folder"),
+  openDocument: (path: string) => invoke<void>("open_document", { path }),
   liveText: (text: string) => invoke<boolean>("live_text", { text }),
   liveStop: () => invoke<void>("live_stop"),
   warm: () => invoke<void>("warm"),

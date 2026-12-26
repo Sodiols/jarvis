@@ -166,6 +166,12 @@ pub fn parse(input: &str, now: &ZonedDateTime) -> Option<Intent> {
             return (!rest.is_empty()).then(|| Intent { tool: "app.window", args: json!({ "app": rest, "how": how }) });
         }
     }
+    if let Some(what) = after(text, &["play me", "play", "put on"]) {
+        let what = ["some", "a", "the"].iter().find_map(|w| after(what, &[w])).unwrap_or(what);
+        let what = [" on youtube", " from youtube", " for me"].iter().fold(what, |w, end| w.len().checked_sub(end.len()).filter(|i| w.is_char_boundary(*i) && w[*i..].eq_ignore_ascii_case(end)).map_or(w, |i| &w[..i]));
+        let vague = ["it", "that", "this", "again", "the recording", "something"].contains(&what.to_lowercase().as_str());
+        return (!vague && !what.is_empty()).then(|| Intent { tool: "web.play", args: json!({ "query": what }) });
+    }
     if let Some(intent) = web(text) {
         return Some(intent);
     }
@@ -251,6 +257,9 @@ fn on_screen(text: &str) -> Option<Intent> {
         "keep that visible" | "keep that on screen" | "keep the explanation on screen" | "keep it on screen" | "keep this on screen" | "pin that" | "pin it" | "keep that" => return intent("panel", json!({ "do": "keep" })),
         "hide jarvis" | "hide yourself" | "hide" | "go away" | "hide the assistant" => return intent("panel", json!({ "do": "hide" })),
         "close the explanation" | "close that" | "close the answer" | "close it" | "close the panel" => return intent("panel", json!({ "do": "close" })),
+        "start hand control" | "hand control" | "use my hands" | "control with my hands" | "turn on hand control" | "hand mode" => return intent("hands.open", json!({ "mode": "desk" })),
+        "show it in the air" | "hands in the air" | "air mode" | "open the air" | "holographic mode" | "air guitar" | "let me play air guitar" => return intent("hands.open", json!({ "mode": "air" })),
+        "stop hand control" | "turn off hand control" | "turn off the camera" | "camera off" | "stop the camera" => return intent("hands.open", json!({ "mode": "off" })),
         "close everything" | "close all panels" | "close all of them" | "clear the panels" | "wipe the screen" => return intent("panel", json!({ "do": "close all" })),
         "full screen" | "make it full screen" | "fullscreen" | "present it" | "presentation mode" => return intent("panel", json!({ "do": "full screen" })),
         "unpin it" | "unpin that" | "unpin" => return intent("panel", json!({ "do": "unpin" })),
@@ -269,6 +278,12 @@ fn on_screen(text: &str) -> Option<Intent> {
         "copy that code" | "copy the code" | "copy that" | "copy it" | "copy the answer" => return intent("panel", json!({ "do": "copy" })),
         "point to the error" | "show me the error" | "where is the error" | "where's the error" => return intent("screen.point", json!({ "what": "error" })),
         _ => {}
+    }
+    if let Some(question) = after(text, &["what do my notes say about", "what do my documents say about", "search my notes for", "search my documents for", "look in my notes for", "look in my documents for", "find in my notes", "ask my notes"]).filter(|q| !q.is_empty()) {
+        return intent("knowledge.ask", json!({ "question": question }));
+    }
+    if matches!(text.to_lowercase().as_str(), "what did you do" | "what did you do earlier" | "what did you do last" | "what have you done" | "what have you done today") {
+        return intent("history.recent", json!({ "about": "" }));
     }
     if let Some(what) = after(text, &["float"]).or_else(|| after(text, &["open", "show me", "show", "put"]).and_then(|r| [" in a panel", " in a floating panel", " in a floating window"].iter().find_map(|t| r.strip_suffix(t)))).filter(|w| !w.is_empty() && w.split(' ').count() <= 5) {
         let lower = what.to_lowercase();

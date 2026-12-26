@@ -120,6 +120,9 @@ fn change_config(app: State<App>, handle: AppHandle, change: serde_json::Map<Str
             return Err(problem);
         }
     }
+    if before.hands_enabled && !config.hands_enabled {
+        panels::hands(&handle, "off");
+    }
     if before.companion_size != config.companion_size {
         app.held.store(false, Ordering::SeqCst);
         place_companion(&handle);
@@ -169,6 +172,7 @@ fn listen_for_keys(handle: &AppHandle, config: &Config) -> Option<String> {
     });
     let stop = keys.on_shortcut(config.key_stop.as_str(), move |handle, _, event| {
         if pressed(&event) {
+            panels::hands(handle, "off");
             if let Ok(engine) = handle.state::<App>().engine() {
                 engine.halt();
             }
@@ -193,6 +197,43 @@ fn add_project_folder(app: State<App>, handle: AppHandle) -> Result<Option<Confi
         config.project_folders.push(folder);
     }
     engine.set_config(config).map(Some)
+}
+
+/// Adds a folder of documents the owner picks.
+#[tauri::command(async)]
+fn add_knowledge_folder(app: State<App>, handle: AppHandle) -> Result<Option<Config>, String> {
+    let engine = app.engine()?;
+    let mut dialog = handle.dialog().file().set_title("Choose a folder of documents for JARVIS to read");
+    if let Some(window) = handle.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
+    let folder = picked.into_path().map_err(|e| e.to_string())?.display().to_string();
+    let mut config = engine.config();
+    if !config.knowledge_folders.contains(&folder) {
+        config.knowledge_folders.push(folder);
+    }
+    engine.set_config(config).map(Some)
+}
+
+#[tauri::command(async)]
+fn knowledge(app: State<App>) -> Result<Vec<jarvis_core::knowledge::Folder>, String> {
+    app.engine()?.knowledge()
+}
+
+#[tauri::command(async)]
+fn read_knowledge(app: State<App>) -> Result<jarvis_core::knowledge::Reading, String> {
+    app.engine()?.read_knowledge()
+}
+
+#[tauri::command(async)]
+fn open_document(app: State<App>, path: String) -> Result<(), String> {
+    app.engine()?.open_document(&path)
+}
+
+#[tauri::command(async)]
+fn voice_sample(app: State<App>, voice: String) -> Result<tauri::ipc::Response, String> {
+    app.engine()?.voice_sample(&voice).map(tauri::ipc::Response::new)
 }
 
 #[tauri::command(async)]
@@ -462,6 +503,9 @@ fn main() {
                     if let Some(content) = what.strip_prefix("open:").and_then(|c| serde_json::from_str(c).ok()) {
                         return panels::open(&handle, content);
                     }
+                    if let Some(mode) = what.strip_prefix("hands:") {
+                        return panels::hands(&handle, mode);
+                    }
                     if let Some(place) = what.strip_prefix("at:") {
                         let at: Vec<i32> = place.splitn(3, ',').take(2).filter_map(|n| n.parse().ok()).collect();
                         if let (Some(app), &[x, y]) = (handle.try_state::<App>(), at.as_slice()) {
@@ -551,8 +595,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             boot, submit, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, live_text,
-            live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot,
-            companion_hold, panels::open_panel, panels::panel_info, panels::panel_fit, panels::panel_act, panels::panel_front, panels::panel_mirror, panels::panel_touch, panels::panel_picture, panels::panels, panels::panel_move, panels::panel_close
+            live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot, add_knowledge_folder, knowledge, read_knowledge, open_document, voice_sample,
+            companion_hold, panels::open_panel, panels::panel_info, panels::panel_fit, panels::panel_act, panels::panel_front, panels::panel_mirror, panels::panel_touch, panels::panel_picture, panels::panels, panels::panel_move, panels::panel_close, panels::hands_open, panels::hands_close, panels::hand_mouse
         ])
         .run(tauri::generate_context!())
         .expect("JARVIS could not start its window");

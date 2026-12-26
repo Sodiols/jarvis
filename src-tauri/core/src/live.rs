@@ -327,6 +327,38 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
     }
 }
 
+/// Says one line in a voice, in a short conversation of its own. Returns 16-bit mono sound at 24 kHz.
+pub fn sample(key: &str, voice: &str, name: &str) -> Result<Vec<u8>, String> {
+    let ended = |e: End| e.message().unwrap_or_else(|| "It ended early.".into());
+    let (mut socket, _) = tungstenite::connect(format!("{}?key={key}", address())).map_err(|e| ended(why(e)))?;
+    impatient(&mut socket).map_err(|_| "The connection type is not supported.".to_string())?;
+    send(&mut socket, json!({ "setup": { "model": MODEL, "generationConfig": { "responseModalities": ["AUDIO"], "speechConfig": { "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": voice } }, "languageCode": "en-US" } },
+        "systemInstruction": { "parts": [{ "text": "Say exactly what you are asked to say, warmly, and nothing else." }] } } })).map_err(ended)?;
+    let (began, mut sound) = (Instant::now(), vec![]);
+    while began.elapsed() < Duration::from_secs(20) {
+        let text = match socket.read() {
+            Ok(Message::Text(t)) => t.to_string(),
+            Ok(Message::Binary(b)) => String::from_utf8_lossy(&b).into_owned(),
+            Ok(Message::Close(frame)) => return Err(ended(refusal(&frame.map_or(String::new(), |f| f.reason.to_string())))),
+            Ok(_) => continue,
+            Err(Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+            Err(e) => return Err(ended(why(e))),
+        };
+        let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
+        if event.get("setupComplete").is_some() {
+            send(&mut socket, json!({ "clientContent": { "turns": [{ "role": "user", "parts": [{ "text": format!("Say: Hello {name}. This is how I sound.") }] }], "turnComplete": true } })).map_err(ended)?;
+        }
+        let content = &event["serverContent"];
+        sound.extend(content["modelTurn"]["parts"].as_array().into_iter().flatten().filter_map(|p| p["inlineData"]["data"].as_str().and_then(|d| BASE64.decode(d).ok())).flatten());
+        if content["turnComplete"] == true && !sound.is_empty() {
+            let _ = socket.close(None);
+            let _ = socket.flush();
+            return Ok(sound);
+        }
+    }
+    Err("Google took too long.".into())
+}
+
 /// Tells Google how its actions turned out.
 fn report(socket: &mut Socket, waiting: &mut Vec<Waiting>, host: &dyn Host) -> Result<(), End> {
     let mut left = vec![];

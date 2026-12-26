@@ -59,6 +59,15 @@ class Voice {
   close() { this.drop(); void this.context.close(); }
 }
 
+/** Says one line in a voice. */
+export async function playVoice(name: string): Promise<void> {
+  const sound = new Uint8Array(await api.voiceSample(name));
+  await new Promise<void>((done) => {
+    const voice = new Voice((on) => { if (!on) { voice.close(); done(); } });
+    voice.play(sound.buffer);
+  });
+}
+
 function loudness(meter: AnalyserNode): number {
   const samples = new Float32Array(meter.fftSize);
   meter.getFloatTimeDomainData(samples);

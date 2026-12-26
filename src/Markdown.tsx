@@ -102,6 +102,15 @@ export function Link({ url, children }: { url: string; children: ReactNode }) {
   return <button type="button" className="md-link" title={url} onClick={() => void api.openLink(url).catch(() => {})}>{children}</button>;
 }
 
+export interface Source { title: string; url?: string; path?: string }
+
+/** Where an answer comes from: web pages, and the owner's own documents. */
+export function Sources({ list }: { list: Source[] | undefined }) {
+  const all = (list ?? []).filter((s, i, l) => l.findIndex((o) => (o.url ?? o.path) === (s.url ?? s.path)) === i).slice(0, 8);
+  if (!all.length) return null;
+  return <div className="sources"><p className="text-muted">Sources</p>{all.map((s, i) => <p key={s.url ?? s.path}>{i + 1}. {s.url ? <Link url={s.url}>{s.title}</Link> : <button type="button" className="md-link" title={s.path} onClick={() => void api.openDocument(s.path!).catch(() => {})}>{s.title}</button>}</p>)}</div>;
+}
+
 function Code({ code, language }: { code: string; language: string }) {
   const [copied, setCopied] = useState(false);
   return (

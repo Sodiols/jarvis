@@ -4,7 +4,7 @@ Written 2026-12-26 when the usage limit cut the work short. Goal: [PROJECT_GOAL.
 
 ## First step
 
-The window side has **never compiled**. Two tries of `cargo check --manifest-path src-tauri/Cargo.toml` died while building other people's crates (`icu_properties`, `quick-xml`, `windows`), before reaching our code. The reason was not found; the laptop had about 3.5 GB of memory free, so try `CARGO_BUILD_JOBS=1` or 2 with other programs closed. Then expect ordinary errors in `src-tauri/src/panels.rs` and `main.rs`.
+The window side has not compiled yet. Earlier tries were ended by the time limit of the command that ran them (exit code 143), not by a fault. The first build takes well over five minutes: run it in the background without a limit. Then expect ordinary errors in `src-tauri/src/panels.rs` and `main.rs`.
 
 ## Works and is tested
 

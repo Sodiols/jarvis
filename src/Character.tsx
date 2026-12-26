@@ -169,7 +169,7 @@ export function Character({ look, size, state, level, still }: { look: Look; siz
       g.save();
       if (asleep(state)) g.globalAlpha = 0.5;
       const shake = state === "ERROR" && !calm && until - time > SETTLE - 450 ? Math.sin(time / 22) * 3 : 0;
-      g.translate(shake, 0); g.scale(0.86, 0.86);
+      g.translate(shake, look === "ember" ? 3 : 0); { const k = look === "ember" ? 0.78 : 0.86; g.scale(k, k); }
       PAINT[look](g, mood);
       g.restore();
       sign(g, mood);

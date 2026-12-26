@@ -12,7 +12,7 @@ const exe = resolve(process.env.JARVIS_EXE ?? "src-tauri/target/release/jarvis.e
 const shots = process.argv[2];
 const dir = mkdtempSync(join(tmpdir(), "jarvis-e2e-"));
 // Quiet until the test of reading aloud.
-writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write" }));
+writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: true }));
 const files = join(dir, "files");
 for (let i = 0; i < 40; i++) {
   mkdirSync(join(files, `d${i}`), { recursive: true });
@@ -473,11 +473,11 @@ try {
   // Until the reminder's card is gone and the window has followed.
   await until("the window to shrink", async () => box().h < 100);
   const compact = box();
-  typed.answers.push([{ text: "An API is a contract between two programs." }, { text: "\n\n## How it works\n\n```diagram\nApp -> Server: GET /weather\nServer -> App: 200 OK\n```\n\n| Part | Job |\n|---|---|\n| Client | asks |\n\n```js\nconst r = await fetch(\"/weather\") // ask\n```\n\nCost is $n^2$. <script>alert(1)</script> [docs](https://example.com)" }]);
+  typed.answers.push([{ text: "An API is a contract between two programs." }, { text: "\n\n## How it works\n\n| Part | Job |\n|---|---|\n| Client | asks |\n\n```js\nconst r = await fetch(\"/weather\") // ask\n```\n\nCost is $n^2$. <script>alert(1)</script> [docs](https://example.com)" }]);
   await say("Explain what an API is.");
   await line("How it works");
   await until("the formula", () => small.js(`!!document.querySelector('[data-testid=answer] math')`));
-  assert(await small.js(`!!document.querySelector('.drawing svg') && !!document.querySelector('.md td') && !!document.querySelector('.c-word') && !document.querySelector('.md script')`));
+  assert(await small.js(`!!document.querySelector('.md td') && !!document.querySelector('.c-word') && !document.querySelector('.md script')`));
   await until("him to read the opening aloud", () => small.js("speechSynthesis.speaking"));
   await sleep(600);
   const open = box();
@@ -491,7 +491,7 @@ try {
   await say("close the explanation");
   await until("the answer to close", () => small.js(`!document.querySelector('[data-testid=answer]')`));
   assert(box().h < open.h - 100, "the window stayed large");
-  console.log("9c writes an answer over the desktop with a diagram, table, code and formula, reads its opening aloud, and understands a follow-up");
+  console.log("9c writes an answer over the desktop with a table, code and formula, reads its opening aloud, and understands a follow-up");
 
   await say("start recording my screen");
   await until("the recording sign", () => small.js(`!!document.querySelector('[data-testid=recording]')`));

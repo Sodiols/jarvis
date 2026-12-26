@@ -7,6 +7,7 @@ pub mod input;
 pub mod intent;
 pub mod google;
 pub mod job;
+pub mod knowledge;
 pub mod live;
 pub mod marks;
 pub mod mirror;
