@@ -479,6 +479,8 @@ pub fn plan(name: &str, args: &Value, request: &str, now: &ZonedDateTime) -> Res
         "select_text" => intent("input.select", json!({ "text": need("text")? })),
         "press_key" => intent("input.key", json!({ "key": need("key")?.to_lowercase() })),
         "write_on_screen" => intent("answer.show", json!({ "text": need("text")? })),
+        "start_job" => intent("job.run", json!({ "goal": need("goal")? })),
+        "job_control" => intent("job.control", json!({ "do": need("action")? })),
         "panel" => intent("panel", json!({ "do": need("action")? })),
         "stop_everything" => intent("stop", json!({})),
         "find_files" => intent("files.search", json!({ "name": need("name")? })),

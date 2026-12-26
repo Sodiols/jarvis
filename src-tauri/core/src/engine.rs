@@ -2,12 +2,12 @@
 use crate::{
     ai::{self, Brain},
     config::Config,
-    intent,
+    intent, job,
     live::{self, Input, Output},
     record,
     resources::{Monitor, Snapshot},
     secrets,
-    store::{Change, GoogleUse, Memory, Status, Store, Task, Todo},
+    store::{now_ms, Change, GoogleUse, Memory, Status, Store, Task, Todo},
     tools::{self, Context, Desk, Fail, Hands, Token},
     web,
 };
@@ -185,6 +185,10 @@ impl Engine {
             return Err("JARVIS is paused.".into());
         }
         let tool = tools::find(plan.tool).ok_or("That action does not exist.")?;
+        // Two jobs would fight over the mouse.
+        if plan.tool == "job.run" && self.job().is_some() {
+            return Err("A job is already running. Stop it first, or wait until it is finished.".into());
+        }
         if plan.tool == "stop" {
             self.stop_work()?;
         }
@@ -195,10 +199,62 @@ impl Engine {
         let status = if ask { Status::AwaitingApproval } else { Status::Running };
         let task = self.store.add_task(request, Some((plan.tool, &plan.args, tool.risk.text())), status, origin)?;
         self.tell(&task);
+        if ask && origin == "agent" {
+            self.note(&format!("A question is waiting on the owner's screen, and nothing goes on until they answer it: {}.", tool.description));
+        }
         if !ask {
             self.start(task.clone());
         }
         Ok(task)
+    }
+
+    /// Tells a running conversation about something, for when nobody is speaking.
+    fn note(&self, news: &str) {
+        if let Some(way_in) = lock(&self.conversation).as_ref() {
+            let _ = way_in.send(Input::Note(format!("[JARVIS] {news}")));
+        }
+    }
+
+    /// The long job that is running now.
+    fn job(&self) -> Option<Task> {
+        self.store.last_job().ok().flatten().filter(|t| !t.status.finished())
+    }
+
+    /// Pauses, resumes, stops or describes the long job.
+    pub fn control_job(self: &Arc<Self>, what: &str) -> Result<String, String> {
+        let running = self.job();
+        let token = running.as_ref().and_then(|t| lock(&self.running).get(&t.id).cloned());
+        let stands = |t: &Task| {
+            let s = job::State::read(t.data.as_ref())?;
+            let done = s.steps.len() - s.open().len();
+            Some(format!("{} of {} steps are done{}.", done, s.steps.len(), if s.now.is_empty() { String::new() } else { format!(", and I'm {}", s.now) }))
+        };
+        match (what, running, token) {
+            ("pause", Some(_), Some(token)) => {
+                token.pause(true);
+                Ok("The job is paused. Say \"resume the job\" to go on.".into())
+            }
+            ("resume", Some(_), Some(token)) if token.paused() => {
+                token.pause(false);
+                Ok("Going on with the job.".into())
+            }
+            ("resume", Some(t), _) => Ok(format!("The job is already running. {}", stands(&t).unwrap_or_default())),
+            ("stop", Some(t), _) => self.cancel(t.id).map(|_| "The job is stopped. What it had done stays as it is.".into()),
+            ("status", Some(t), token) => Ok(format!("{}{}", if token.is_some_and(|t| t.paused()) { "The job is paused. " } else { "" }, stands(&t).unwrap_or("The job has just started.".into()))),
+            ("resume" | "status", None, _) => {
+                let last = self.store.last_job()?.ok_or("There is no job.")?;
+                let state = job::State::read(last.data.as_ref());
+                match state.filter(|s| last.status != Status::Completed && !s.goal.is_empty()) {
+                    Some(s) if what == "resume" => {
+                        let plan = intent::Intent { tool: "job.run", args: json!({ "goal": s.goal, "from": s }) };
+                        self.begin(&last.request, &plan, "owner", false)?;
+                        Ok("Picking the job up where it stopped.".into())
+                    }
+                    _ => Ok(format!("The last job {}. {}", match last.status { Status::Completed => "is finished", Status::Cancelled => "was stopped", _ => "didn't get finished" }, last.error.clone().or_else(|| stands(&last)).unwrap_or_default())),
+                }
+            }
+            _ => Err("No job is running.".into()),
+        }
     }
 
     /// The owner's answer to a pending request. Only the window can call this, and it works once per task.
@@ -284,7 +340,8 @@ impl Engine {
 
     fn start(self: &Arc<Self>, task: Task) {
         let tool = task.tool.as_deref().and_then(tools::find);
-        let token = Arc::new(Token::new(Duration::from_secs(tool.map_or(10, |t| t.timeout_seconds))));
+        let seconds = if task.tool.as_deref() == Some("job.run") { u64::from(self.config().job_minutes) * 60 } else { tool.map_or(10, |t| t.timeout_seconds) };
+        let token = Arc::new(Token::new(Duration::from_secs(seconds)));
         lock(&self.running).insert(task.id, token.clone());
         // A pause that landed between the check in `submit` and the line above must still win.
         if self.config().automation_paused {
@@ -324,7 +381,13 @@ impl Engine {
 
     fn run(self: &Arc<Self>, task: &Task, token: &Token) -> Result<Done, Fail> {
         let name = task.tool.as_deref().unwrap_or("");
-        let progress = |text: String| self.tell(&Task { progress: Some(text), ..task.clone() });
+        let kept: Mutex<Option<serde_json::Value>> = Mutex::default();
+        let progress = |text: String| self.tell(&Task { progress: Some(text), data: lock(&kept).clone(), updated_at: now_ms(), ..task.clone() });
+        let keep = |data: &serde_json::Value| {
+            let _ = self.store.keep(task.id, data);
+            *lock(&kept) = Some(data.clone());
+            self.tell(&Task { progress: data["now"].as_str().map(String::from), data: Some(data.clone()), updated_at: now_ms(), ..task.clone() });
+        };
         let config = self.config();
         let key = self.google_ready(&config).then(|| secrets::read(&self.key_name())).flatten();
         let hands = Reach { engine: self, origin: "agent", request: task.request.clone(), seen: Mutex::default() };
@@ -339,6 +402,7 @@ impl Engine {
             request: &task.request,
             token,
             progress: &progress,
+            keep: &keep,
             desk: &self.desk,
             hands: &hands,
             key,
@@ -491,6 +555,9 @@ impl Engine {
     /// What Google is told about an action. Memories and tasks are included only because it asked for them.
     fn outcome(&self, id: i64) -> Option<(String, bool)> {
         let task = self.store.task(id).ok()?;
+        if task.tool.as_deref() == Some("job.run") && !task.status.finished() && task.status != Status::AwaitingApproval {
+            return Some(("Done. The job has started in the background. You will hear from [JARVIS] when it is finished, so talk about something else now.".into(), false));
+        }
         if task.status == Status::AwaitingApproval {
             return Some((String::new(), true));
         }
@@ -530,6 +597,10 @@ impl Engine {
         let from = self.store.task(task.id)?.status;
         let task = self.store.advance(task.id, from, status, change)?.ok_or("The task changed while finishing.")?;
         self.tell(&task);
+        if task.tool.as_deref() == Some("job.run") && status != Status::Cancelled {
+            let how = task.result.clone().or(task.error.clone()).unwrap_or_default();
+            self.note(&format!("The background job \"{}\" has ended. Tell the owner in one or two sentences: {}", task.args["goal"].as_str().unwrap_or(""), how.chars().take(1200).collect::<String>()));
+        }
         if task.tool.as_deref().is_some_and(|t| t == "stop" || t.starts_with("record.")) {
             (self.listener)(Event::Recording(self.desk.recorder.state()));
         }
@@ -650,6 +721,9 @@ impl Hands for Reach<'_> {
     }
     fn sources(&self, id: i64) -> Vec<serde_json::Value> {
         self.engine.store.task(id).ok().and_then(|t| t.data?["sources"].as_array().cloned()).unwrap_or_default()
+    }
+    fn job(&self, what: &str) -> Result<String, String> {
+        self.engine.control_job(what)
     }
     fn succeeded(&self, id: i64) -> bool {
         self.engine.store.task(id).is_ok_and(|t| t.status == Status::Completed)

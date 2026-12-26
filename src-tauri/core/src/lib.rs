@@ -6,6 +6,7 @@ pub mod engine;
 pub mod input;
 pub mod intent;
 pub mod google;
+pub mod job;
 pub mod live;
 pub mod marks;
 pub mod projects;

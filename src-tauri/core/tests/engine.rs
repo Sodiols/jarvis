@@ -825,6 +825,134 @@ fn looks_things_up_with_sources_and_never_leaks_what_it_knows() {
     rig.engine.set_google_key(None).unwrap();
 }
 
+fn calls(all: &[(&str, serde_json::Value)]) -> (u16, String) {
+    says(all.iter().map(|(name, args)| serde_json::json!({"functionCall": {"name": name, "args": args}})).collect())
+}
+
+/// The whole life of a long job, with a pretend Google: more than eight actions, trouble on the way, pausing, honesty.
+#[test]
+fn a_long_job_plans_survives_trouble_and_reports_honestly() {
+    use serde_json::json;
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    jarvis_core::google::PATIENCE.store(20, Ordering::SeqCst);
+    let rig = Rig::new();
+    assert!(rig.ask("do this in the background: put twelve things on my list").error.unwrap().contains("need Google"));
+    let mut script = vec![
+        calls(&[("plan_steps", json!({"steps": ["Add the things", "Check the list"]})), ("keep_note", json!({"note": "There are twelve things"}))]),
+        // Google is busy twice, then the best model's allowance runs out in the middle.
+        (503, "busy".into()), (503, "busy".into()),
+    ];
+    script.extend((1..=6).map(|i| calls(&[("add_task", json!({"task": format!("thing {i}")}))])));
+    script.push((429, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#.into()));
+    script.extend((7..=12).map(|i| calls(&[("add_task", json!({"task": format!("thing {i}")}))])));
+    script.extend([
+        // Claims to be finished with nothing checked.
+        calls(&[("job_finished", json!({"summary": "All twelve are on the list."}))]),
+        calls(&[("list_tasks", json!({})), ("step_done", json!({"number": 1, "seen": "thing 1 to thing 12 are listed"}))]),
+        calls(&[("job_finished", json!({"summary": "All twelve are on the list."}))]),
+    ]);
+    let total = script.len();
+    let asked = typed_google(script);
+    rig.engine.set_google_key(Some("pretend-key-000000000007")).unwrap();
+    let id = rig.engine.submit("do this in the background: put twelve things on my list").unwrap().id;
+    // Other work goes on meanwhile, and a second job has to wait for the first.
+    assert_eq!(rig.engine.submit("system status").unwrap().status, Status::Running);
+    assert!(rig.engine.submit("start a job to do one more thing").unwrap_err().contains("already running"));
+    let t = rig.wait(id);
+    assert_eq!(t.status, Status::Completed, "{t:?}");
+    let text = t.result.unwrap();
+    assert!(text.contains("All twelve") && text.contains("Not confirmed as done") && text.contains("- Check the list") && text.contains("Add the things: thing 1 to thing 12"), "{text}");
+    assert!(t.evidence.unwrap().starts_with("1 of 2 steps"));
+    assert_eq!(rig.engine.todos().unwrap().len(), 12, "nothing was done twice");
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), total);
+    // The one right after the allowance ran out.
+    assert_ne!(asked[9].0.lines().next(), asked[10].0.lines().next());
+    let last = asked[10].1["contents"][0].to_string();
+    assert!(last.contains("There are twelve things") && !last.contains("[done") && last.contains("thing 6"), "the next model starts from what was written down: {last}");
+    drop(asked);
+    rig.engine.set_google_key(None).unwrap();
+}
+
+#[test]
+fn a_job_can_be_paused_stopped_and_picked_up_after_a_restart() {
+    use serde_json::json;
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rig = Rig::new();
+    let slow = || calls(&[("wait", json!({"seconds": 1}))]);
+    let asked = typed_google(vec![
+        calls(&[("plan_steps", json!({"steps": ["First", "Second"]})), ("add_task", json!({"task": "the first thing"})), ("step_done", json!({"number": 1, "seen": "it is there"}))]),
+        slow(), slow(), slow(), slow(), slow(),
+    ]);
+    rig.engine.set_google_key(Some("pretend-key-000000000008")).unwrap();
+    let id = rig.engine.submit("start a job to do two things in order").unwrap().id;
+    let until = |what: &str, check: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(12);
+        while !check() { assert!(Instant::now() < end, "never: {what}"); std::thread::sleep(Duration::from_millis(15)); }
+    };
+    let job = || rig.engine.tasks().unwrap().into_iter().find(|t| t.id == id).unwrap();
+    until("the first step", &|| job().data.is_some_and(|d| d["steps"][0]["seen"] == "it is there"));
+    assert!(rig.ask("how is the job going").result.unwrap().contains("1 of 2 steps"));
+    assert!(rig.ask("pause the job").result.unwrap().contains("paused"));
+    until("the pause", &|| job().data.is_some_and(|d| d["paused"] == true));
+    let so_far = asked.lock().unwrap().len();
+    std::thread::sleep(Duration::from_millis(1400));
+    assert_eq!(asked.lock().unwrap().len(), so_far, "a paused job does nothing");
+    assert!(rig.ask("resume the job").result.unwrap().contains("Going on"));
+    until("the next action", &|| asked.lock().unwrap().len() > so_far);
+    let began = Instant::now();
+    assert!(rig.ask("stop the job").result.unwrap().contains("stopped"));
+    until("the stop", &|| job().status == Status::Cancelled);
+    assert!(began.elapsed() < Duration::from_secs(1), "stopping is immediate");
+
+    // The power goes. What was done and noted is still known, and only the rest is left.
+    let (engine, events) = open(&rig.dir);
+    rig.engine = engine;
+    rig.events = Mutex::new(events);
+    let asked = typed_google(vec![
+        calls(&[("step_done", json!({"number": 2, "seen": "also there"}))]),
+        calls(&[("job_finished", json!({"summary": "Both things are done."}))]),
+    ]);
+    assert!(rig.ask("continue what you were doing").result.unwrap().contains("where it stopped"));
+    let end = Instant::now() + Duration::from_secs(10);
+    let t = loop {
+        let t = rig.engine.tasks().unwrap().into_iter().find(|t| t.tool.as_deref() == Some("job.run")).unwrap();
+        if t.id != id && t.status.finished() { break t }
+        assert!(Instant::now() < end, "{t:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(t.status, Status::Completed, "{t:?}");
+    assert!(!t.result.unwrap().contains("Not confirmed"));
+    let first = asked.lock().unwrap()[0].1["contents"][0].to_string();
+    assert!(first.contains("1. First [done: it is there]") && first.contains("2. Second") && first.contains("the first thing"), "{first}");
+    assert!(rig.ask("resume the job").result.unwrap().contains("is finished"), "a finished job isn't done again");
+    rig.engine.set_google_key(None).unwrap();
+}
+
+#[test]
+fn a_job_that_goes_in_circles_or_past_its_budget_stops() {
+    use serde_json::json;
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    rig.configure(|c| c.job_steps = 12);
+    typed_google((0..6).map(|_| calls(&[("finish_task", json!({"number": 99}))])).collect());
+    rig.engine.set_google_key(Some("pretend-key-000000000009")).unwrap();
+    let t = rig.ask("start a job to finish number 99");
+    assert!(t.status == Status::Failed && t.error.as_deref().unwrap().contains("in circles"), "{t:?}");
+    typed_google((0..12).map(|i| calls(&[("add_task", json!({"task": format!("n{i}")}))])).collect());
+    let t = rig.ask("start a job to add things for ever");
+    assert!(t.status == Status::Failed && t.error.as_deref().unwrap().contains("all 12 actions"), "{t:?}");
+    assert!(t.recovery.unwrap().contains("continue the job"));
+    // An ordinary request may take more than eight actions too.
+    let mut script: Vec<_> = (0..11).map(|i| calls(&[("add_task", json!({"task": format!("m{i}")}))])).collect();
+    script.push(says(json!([{"text": "Eleven added."}])));
+    typed_google(script);
+    let t = rig.ask("add eleven silly things to whatever list you like");
+    assert_eq!((t.status, t.result.as_deref()), (Status::Completed, Some("Eleven added.")), "{:?}", t.error);
+    assert!(rig.engine.change_config(serde_json::Map::from_iter([("job_steps".to_string(), json!(100000))])).is_err());
+    rig.engine.set_google_key(None).unwrap();
+}
+
 #[test]
 fn closing_an_app_always_asks() {
     let rig = Rig::new();

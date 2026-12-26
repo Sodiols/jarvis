@@ -242,6 +242,10 @@ fn on_screen(text: &str) -> Option<Intent> {
         "pause recording" | "pause the recording" => return intent("record.pause", json!({ "on": true })),
         "resume recording" | "resume the recording" | "continue recording" | "continue the recording" => return intent("record.pause", json!({ "on": false })),
         "show me the recording" | "open the recording" | "play the recording" | "show the recording" | "show my recording" | "show me my recording" => return intent("path.latest", json!({ "kind": "recording", "place": "" })),
+        "pause the job" | "pause the task" | "pause that job" | "hold on with the job" => return intent("job.control", json!({ "do": "pause" })),
+        "resume the job" | "continue the job" | "resume the task" | "continue the task" | "continue what you were doing" | "carry on with the job" | "go on with the job" | "finish the job" | "pick up where you left off" => return intent("job.control", json!({ "do": "resume" })),
+        "stop the job" | "cancel the job" | "stop the task" | "cancel the task" => return intent("job.control", json!({ "do": "stop" })),
+        "how is the job going" | "how's the job going" | "how far are you" | "how far is the job" | "job status" | "is the job done" | "is the job finished" => return intent("job.control", json!({ "do": "status" })),
         "remove the highlights" | "remove highlights" | "clear the highlights" | "clear highlights" | "clear the screen" | "remove the highlight" | "hide the highlights" => return intent("screen.clear", json!({})),
         "stop watching" | "stop watching my screen" | "stop guiding me" | "stop guiding" => return intent("stop", json!({})),
         "keep that visible" | "keep that on screen" | "keep the explanation on screen" | "keep it on screen" | "keep this on screen" | "pin that" | "pin it" | "keep that" => return intent("panel", json!({ "do": "keep" })),
@@ -252,6 +256,9 @@ fn on_screen(text: &str) -> Option<Intent> {
         "copy that code" | "copy the code" | "copy that" | "copy it" | "copy the answer" => return intent("panel", json!({ "do": "copy" })),
         "point to the error" | "show me the error" | "where is the error" | "where's the error" => return intent("screen.point", json!({ "what": "error" })),
         _ => {}
+    }
+    if let Some(goal) = after(text, &["do this in the background:", "do this in the background", "in the background,", "start a job to", "start a job:", "run a job to"]).filter(|g| g.split(' ').count() > 2) {
+        return intent("job.run", json!({ "goal": goal }));
     }
     if let Some(goal) = after(text, &["watch my screen and guide me", "watch my screen and help me", "watch my screen", "guide me through", "guide me to", "guide me"]) {
         return intent("screen.guide", json!({ "goal": if goal.is_empty() { "whatever the owner is doing in this window" } else { goal } }));

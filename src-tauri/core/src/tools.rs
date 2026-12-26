@@ -70,7 +70,7 @@ pub static TOOLS: &[Tool] = &[
         output: "An answer, or one of the actions below",
         risk: Risk::ReadOnly,
         side_effects: "None by itself; any action it picks follows that action's own rule",
-        timeout_seconds: 300,
+        timeout_seconds: 900,
         cancellation: "Immediate",
         verification: "None: the AI can be wrong",
         rollback: "Not needed",
@@ -583,6 +583,32 @@ pub static TOOLS: &[Tool] = &[
         rollback: "Ctrl+Alt+H",
     },
     Tool {
+        name: "job.run",
+        description: "Do a long job with many steps in the background, across programs and tabs",
+        example: "do this in the background: read my document and add its five videos as cards",
+        input: "goal",
+        output: "What was done, how it was checked, and what is missing",
+        risk: Risk::LowRisk,
+        side_effects: "Those of its actions; each follows its own rule. Waits while you use the mouse or keyboard",
+        timeout_seconds: 1800,
+        cancellation: "Immediate. Can also be paused, and picked up after a restart",
+        verification: "Every step needs something seen on the screen before it counts",
+        rollback: "Depends on what it did",
+    },
+    Tool {
+        name: "job.control",
+        description: "Pause, resume, stop or ask about the long job",
+        example: "pause the job",
+        input: "do: pause, resume, stop or status",
+        output: "Where the job stands",
+        risk: Risk::ReadOnly,
+        side_effects: "None besides pausing or stopping",
+        timeout_seconds: 5,
+        cancellation: "Not needed",
+        verification: "Asks the running job",
+        rollback: "Say the opposite",
+    },
+    Tool {
         name: "steps",
         description: "Do several things in order",
         example: "open Chrome and search for React documentation",
@@ -651,6 +677,8 @@ pub trait Hands {
     fn outcome(&self, id: i64) -> Option<(String, bool)>;
     /// The web pages an action used.
     fn sources(&self, id: i64) -> Vec<Value>;
+    /// Pauses, resumes, stops or describes the long job. Returns what to tell the owner.
+    fn job(&self, what: &str) -> Result<String, String>;
     fn succeeded(&self, id: i64) -> bool;
     fn cancel(&self, id: i64);
 }
@@ -724,20 +752,42 @@ impl From<String> for Fail {
 
 pub struct Token {
     cancelled: AtomicBool,
-    deadline: Instant,
+    paused: AtomicBool,
+    deadline: Mutex<Instant>,
 }
 
 impl Token {
     pub fn new(timeout: Duration) -> Token {
-        Token { cancelled: AtomicBool::new(false), deadline: Instant::now() + timeout }
+        Token { cancelled: AtomicBool::new(false), paused: AtomicBool::new(false), deadline: Mutex::new(Instant::now() + timeout) }
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
     }
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::SeqCst);
+    }
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+    /// Adds time that wasn't spent working.
+    pub fn spare(&self, time: Duration) {
+        *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) += time;
+    }
+    /// Waits for as long as it is paused. That time doesn't count.
+    pub fn hold(&self) -> Result<(), Fail> {
+        while self.paused() {
+            if self.cancelled.load(Ordering::SeqCst) {
+                return Err(Fail::Cancelled);
+            }
+            sleep(Duration::from_millis(100));
+            self.spare(Duration::from_millis(100));
+        }
+        Ok(())
+    }
     pub fn check(&self) -> Result<(), Fail> {
         if self.cancelled.load(Ordering::SeqCst) {
             Err(Fail::Cancelled)
-        } else if Instant::now() > self.deadline {
+        } else if Instant::now() > *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) {
             Err(Fail::TimedOut)
         } else {
             Ok(())
@@ -757,6 +807,8 @@ pub struct Context<'a> {
     pub request: &'a str,
     pub token: &'a Token,
     pub progress: &'a dyn Fn(String),
+    /// Writes down where a long task stands, so it can go on after a restart.
+    pub keep: &'a dyn Fn(&Value),
     pub desk: &'a Desk,
     pub hands: &'a dyn Hands,
     /// Set when Google may be used for this request.
@@ -984,6 +1036,11 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             };
             (cx.panel)(act);
             Ok(Output::new(said, Value::Null))
+        }
+        "job.run" => crate::job::run(args, cx),
+        "job.control" => {
+            let what = text(args, "do")?;
+            cx.hands.job(what).map(|said| Output::new(said, Value::Null)).map_err(|e| Fail::Error(e, "Say what the job is to start one.".into()))
         }
         "steps" => {
             let steps: Vec<&str> = args["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -1274,6 +1331,11 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<St
         "input.select" => Ok("The program reports those words as selected.".into()),
         "answer.show" => Ok("Written by Google Gemini. It can be wrong.".into()),
         "panel" => Ok("Passed to JARVIS's own panel.".into()),
+        "job.run" => Ok(match out.data["steps"].as_array() {
+            Some(all) => format!("{} of {} steps were checked by looking. {} actions.", all.iter().filter(|s| s["seen"] != "").count(), all.len(), out.data["used"]),
+            None => "Google ended the job without a plan, so nothing was checked.".into(),
+        }),
+        "job.control" => Ok("Passed to the running job.".into()),
         "steps" => Ok("Each step was checked before the next one started.".into()),
         "stop" => if cx.desk.recorder.state().is_none() { Ok("Nothing is recording, guiding or talking.".into()) } else { failed("The recording is still running.".into()) },
         "files.search" => {
@@ -1356,6 +1418,7 @@ fn chat(cx: &Context) -> Result<Output, Fail> {
             request: cx.request.to_string(),
             pictures: vec![],
             actions: google_actions(),
+            most: cx.config.job_steps as usize,
         };
         match google::think(&cx.desk.cloud, question, cx.hands, cx.token, &|text| (cx.progress)(text.to_string())) {
             Ok(t) => return Ok(Output::new(t.text, json!({ "by": "google", "model": t.model, "sources": t.sources }))),
@@ -1377,7 +1440,7 @@ pub fn fill(rules: &str, config: &Config) -> String {
 }
 
 /// The actions for typed requests: the same as for the voice, except the two that only make sense while talking.
-fn google_actions() -> Vec<Value> {
+pub(crate) fn google_actions() -> Vec<Value> {
     let Value::Array(mut all) = crate::live::actions() else { return vec![] };
     all.retain(|a| a["name"] != "write_on_screen");
     for a in &mut all {
@@ -1393,6 +1456,7 @@ impl Hands for NoHands {
     fn ask(&self, _: &str) -> Result<i64, String> { Err("There are no actions here.".into()) }
     fn outcome(&self, _: i64) -> Option<(String, bool)> { None }
     fn sources(&self, _: i64) -> Vec<Value> { vec![] }
+    fn job(&self, _: &str) -> Result<String, String> { Err("There are no jobs here.".into()) }
     fn succeeded(&self, _: i64) -> bool { false }
     fn cancel(&self, _: i64) {}
 }
@@ -1404,7 +1468,7 @@ fn about_window(seen: &screen::Seen, question: &str, args: &Value, cx: &Context)
     if let Some(key) = cx.key.as_ref().filter(|_| cx.for_google || sight::may_look(args, cx)) {
         let visual = ["visual", "diagram", "draw", "timeline", "chart", "flowchart", "mind map", "sketch"].iter().any(|w| question.to_lowercase().contains(w));
         let rules = if visual { format!("{SCREEN_RULES}\n{}", include_str!("drawing_rules.txt")) } else { SCREEN_RULES.into() };
-        let q = Question { key, rules, before: vec![], request: format!("{question}\n\n[The window]\n{}", seen.words(12_000)), pictures: seen.pictures(), actions: vec![] };
+        let q = Question { key, rules, before: vec![], request: format!("{question}\n\n[The window]\n{}", seen.words(12_000)), pictures: seen.pictures(), actions: vec![], most: 0 };
         match google::think(&cx.desk.cloud, q, &NoHands, cx.token, &|text| (cx.progress)(text.to_string())) {
             Ok(t) => return Ok(Some((t.text, "google"))),
             Err(Trouble::Stop(fail)) => return Err(fail),

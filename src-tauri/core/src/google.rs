@@ -2,7 +2,9 @@
 //! ask for listed actions, and the engine decides whether they run.
 //! API: https://aistudio.google.com/api-reference/generate-content
 use crate::{
-    ai, live,
+    ai,
+    job::{Again, Repeats},
+    live,
     tools::{Fail, Hands, Token},
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -19,8 +21,8 @@ use ureq::tls::{TlsConfig, TlsProvider};
 const ADDRESS: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 /// Best first. Each has its own free allowance, so the next one takes over when one runs out.
 const MODELS: &[&str] = &["gemini-helium", "gemini-3.8-flash", "gemini-3.6-flash"];
-/// How many times Google may act before it has to answer.
-const MOST_STEPS: usize = 8;
+/// How long to wait before asking again after a failure, in milliseconds. Doubles each time. Tests make it short.
+pub static PATIENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3000);
 
 /// Which models are resting after saying their free allowance is used up.
 #[derive(Default)]
@@ -30,12 +32,18 @@ impl Cloud {
     fn lock(&self) -> MutexGuard<'_, HashMap<&'static str, Instant>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn rest(&self, model: &'static str, long: Duration) {
+    pub fn rest(&self, model: &'static str, long: Duration) {
         self.lock().insert(model, Instant::now() + long);
     }
-    fn awake(&self) -> Vec<&'static str> {
+    pub fn awake(&self) -> Vec<&'static str> {
         let resting = self.lock();
         MODELS.iter().copied().filter(|m| resting.get(m).is_none_or(|until| Instant::now() > *until)).collect()
+    }
+    /// How long until one of them can be asked again.
+    pub fn wakes_in(&self) -> Duration {
+        let now = Instant::now();
+        let resting = self.lock();
+        MODELS.iter().map(|m| resting.get(m).map_or(Duration::ZERO, |until| until.saturating_duration_since(now))).min().unwrap_or_default()
     }
     /// A new key has its own allowance.
     pub fn reset(&self) {
@@ -66,6 +74,8 @@ pub struct Question<'a> {
     pub pictures: Vec<Vec<u8>>,
     /// The actions it may ask for. Empty when it should only answer.
     pub actions: Vec<Value>,
+    /// How many times it may act before it has to answer.
+    pub most: usize,
 }
 
 /// Tests may point this at a pretend server on this computer. Any other address is refused, so the key only goes to Google.
@@ -102,7 +112,7 @@ pub fn think(cloud: &Cloud, q: Question, hands: &dyn Hands, token: &Token, progr
     Err(Trouble::Unavailable(why))
 }
 
-enum Problem {
+pub enum Problem {
     /// This model can't be used for a while.
     Resting(Duration, String),
     Trouble(Trouble),
@@ -117,14 +127,15 @@ impl From<Fail> for Problem {
 fn converse(q: &Question, model: &'static str, mut turns: Vec<Value>, hands: &dyn Hands, token: &Token, progress: &dyn Fn(&str)) -> Result<Thought, Problem> {
     let mut sources: Vec<Value> = vec![];
     let mut done: Vec<String> = vec![];
-    for step in 0..=MOST_STEPS {
+    let mut repeats = Repeats::default();
+    for step in 0..=q.most {
         let mut body = json!({
             "systemInstruction": { "parts": [{ "text": q.rules }] },
             "contents": turns,
             "generationConfig": { "maxOutputTokens": 8192, "thinkingConfig": { "thinkingLevel": "low" } },
         });
         // On the last round it has no actions left, so it has to answer.
-        if !q.actions.is_empty() && step < MOST_STEPS {
+        if !q.actions.is_empty() && step < q.most {
             body["tools"] = json!([{ "functionDeclarations": q.actions }]);
         }
         let parts = match ask(q.key, model, &body, token, progress) {
@@ -156,6 +167,11 @@ fn converse(q: &Question, model: &'static str, mut turns: Vec<Value>, hands: &dy
                 }
                 Err(why) => format!("Not done. {why}"),
             };
+            let result = match repeats.saw(name, &call["args"], &result) {
+                Again::Fine => result,
+                Again::Warn => format!("{result}\nYou have had this same result several times. Do something different, or answer."),
+                Again::Stop => return Err(Fail::Error("I was going in circles, so I stopped.".into(), if done.is_empty() { "Ask for one part of it at a time.".into() } else { format!("Already done: {}", done.join(" ")) }).into()),
+            };
             if result.starts_with("Done.") {
                 done.push(result.trim_start_matches("Done.").trim().chars().take(120).collect());
             }
@@ -171,8 +187,14 @@ fn converse(q: &Question, model: &'static str, mut turns: Vec<Value>, hands: &dy
 }
 
 /// Waits for an action to settle, including the owner's yes or no when it needs one.
-fn wait(hands: &dyn Hands, id: i64, token: &Token) -> Result<(String, Vec<Value>), Fail> {
+pub fn wait(hands: &dyn Hands, id: i64, token: &Token) -> Result<(String, Vec<Value>), Fail> {
+    let mut last = Instant::now();
     loop {
+        // Time the owner takes to answer a question isn't work.
+        if hands.outcome(id).is_some_and(|(_, asking)| asking) {
+            token.spare(last.elapsed());
+        }
+        last = Instant::now();
         if let Err(stop) = token.check() {
             hands.cancel(id);
             return Err(stop);
@@ -185,7 +207,7 @@ fn wait(hands: &dyn Hands, id: i64, token: &Token) -> Result<(String, Vec<Value>
 }
 
 /// Sends one request and returns the parts of the answer. Text is passed on as it is written.
-fn ask(key: &str, model: &str, body: &Value, token: &Token, progress: &dyn Fn(&str)) -> Result<Vec<Value>, Problem> {
+pub fn ask(key: &str, model: &str, body: &Value, token: &Token, progress: &dyn Fn(&str)) -> Result<Vec<Value>, Problem> {
     let gone = |why: &str| Problem::Trouble(Trouble::Unavailable(why.into()));
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
@@ -236,7 +258,7 @@ fn ask(key: &str, model: &str, body: &Value, token: &Token, progress: &dyn Fn(&s
 fn refused(why: &str) -> Problem {
     let code: u16 = why.split(' ').next().and_then(|c| c.parse().ok()).unwrap_or(0);
     let lower = why.to_lowercase();
-    let minute = Duration::from_secs(60);
+    let minute = Duration::from_millis(PATIENCE.load(std::sync::atomic::Ordering::Relaxed) * 20);
     match code {
         // A daily limit is worth a long rest, a limit per minute isn't.
         429 => Problem::Resting(if lower.contains("perday") || lower.contains("per day") { 60 * minute } else { minute }, "Google's free allowance is used up for now".into()),

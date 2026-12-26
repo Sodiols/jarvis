@@ -214,7 +214,7 @@ impl Store {
     pub fn conversation(&self, since: i64, limit: u32, for_google: bool) -> Res<Vec<(String, String)>> {
         let db = self.db();
         let known = if for_google {
-            "AND (tool IN ('app.open','web.search','web.open','web.research','screen.point','record.start','record.stop','answer.show') OR (tool='chat' AND json_extract(data,'$.by')='google'))"
+            "AND (tool IN ('app.open','web.search','web.open','web.research','screen.point','record.start','record.stop','answer.show','job.run') OR (tool='chat' AND json_extract(data,'$.by')='google'))"
         } else { "" };
         let mut q = db.prepare(&format!(
             "SELECT request, COALESCE(result,error) FROM tasks WHERE completed_at>=?1 AND COALESCE(result,error) IS NOT NULL
@@ -269,6 +269,16 @@ impl Store {
             params![id, from.text(), to.text(), now, to.finished(), set.result,
                 set.data.map(|d| d.to_string()), set.evidence, set.error, set.recovery]).map_err(oops)?;
         if changed == 0 { Ok(None) } else { self.task(id).map(Some) }
+    }
+
+    /// Writes down where a running task stands, without changing its status.
+    pub fn keep(&self, id: i64, data: &Value) -> Res<()> {
+        self.db().execute("UPDATE tasks SET data=?2, updated_at=?3 WHERE id=?1 AND completed_at IS NULL", params![id, data.to_string(), now_ms()]).map(|_| ()).map_err(oops)
+    }
+
+    /// The newest long job, whatever became of it.
+    pub fn last_job(&self) -> Res<Option<Task>> {
+        self.db().query_row("SELECT * FROM tasks WHERE tool='job.run' ORDER BY id DESC LIMIT 1", [], task_row).optional().map_err(oops)
     }
 
     pub fn task(&self, id: i64) -> Res<Task> {

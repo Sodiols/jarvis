@@ -78,6 +78,9 @@ pub struct Config {
     pub record_sound: bool,
     /// Use the AI on this computer for requests that aren't a fixed phrase.
     pub ai_enabled: bool,
+    /// How many actions a long job may take, and for how many minutes.
+    pub job_steps: u32,
+    pub job_minutes: u32,
     /// Folders file search may look in.
     pub approved_folders: Vec<String>,
     /// Repositories, or folders that hold them, whose Git status JARVIS may read. Empty until the owner chooses.
@@ -128,6 +131,8 @@ impl Default for Config {
             record_microphone: false,
             record_sound: false,
             ai_enabled: true,
+            job_steps: 80,
+            job_minutes: 30,
             approved_folders: ["Desktop", "Documents", "Downloads"]
                 .iter()
                 .map(|d| format!("{home}\\{d}"))
@@ -165,6 +170,9 @@ impl Config {
         }
         if !(5..=30).contains(&self.recording_frames) {
             return Err("Recordings can have 5 to 30 pictures per second.".into());
+        }
+        if !(5..=500).contains(&self.job_steps) || !(2..=240).contains(&self.job_minutes) {
+            return Err("A job can take 5 to 500 actions and 2 to 240 minutes.".into());
         }
         let unavailable = [
             ("Wake word", self.wake_word_enabled),

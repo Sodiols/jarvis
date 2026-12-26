@@ -94,7 +94,7 @@ pub fn locate(tool: &'static str, what: &str, args: &Value, seen: &Seen, cx: &Co
         return Err(missing(" I didn't show the picture to Google, because it seems to hold a password or key."));
     }
     (cx.progress)(format!("looking for {what}"));
-    let q = Question { key, rules: LOOK_RULES.into(), before: vec![], request: format!("Find: {what}\nThe window belongs to {name}."), pictures, actions: vec![] };
+    let q = Question { key, rules: LOOK_RULES.into(), before: vec![], request: format!("Find: {what}\nThe window belongs to {name}."), pictures, actions: vec![], most: 0 };
     match google::think(&cx.desk.cloud, q, &NoHands, cx.token, &|_| ()) {
         Ok(t) => place(&t.text, &seen.place).map(Found::At).ok_or_else(|| missing(" I looked at the picture too.")),
         Err(Trouble::Stop(fail)) => Err(fail),
