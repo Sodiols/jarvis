@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+// On a desktop nobody sees there is no picture of the screen and no real mouse, so those parts are left out.
+const hidden = !!process.env.JARVIS_HIDDEN;
 const exe = resolve(process.env.JARVIS_EXE ?? "src-tauri/target/release/jarvis.exe"), shots = process.argv[2], camera = process.env.JARVIS_CAMERA;
 const dir = mkdtempSync(join(tmpdir(), "jarvis-v7-")), port = 9361, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: true, hands_enabled: true, ai_enabled: false, key_open: "ctrl+alt+f9", key_talk: "ctrl+alt+f10", key_ask: "ctrl+alt+f11", key_stop: "ctrl+alt+f12" }));
@@ -26,7 +28,7 @@ const NATIVE = `Add-Type -ReferencedAssemblies System.Drawing 'using System; usi
   public static void Mouse(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); SetCursorPos(x, y); } }'; `;
 const native = (command) => { const r = spawnSync("powershell", ["-NoProfile", "-Command", NATIVE + command], { encoding: "utf8", timeout: 30000 }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
 const windows = (pid) => native(`[W]::All(${pid})`).split(/\r?\n/).filter(Boolean).map((l) => { const [title, x, y, w, h, style] = l.split("|"); return { title, x: +x, y: +y, w: +w, h: +h, style: +style }; });
-const photo = (r, name) => { if (shots) native(`[W]::Shot(${r.x}, ${r.y}, ${r.w}, ${r.h}, '${join(resolve(shots), name)}')`); };
+const photo = (r, name) => { if (shots && !hidden) native(`[W]::Shot(${r.x}, ${r.y}, ${r.w}, ${r.h}, '${join(resolve(shots), name)}')`); };
 
 const app = spawn(exe, { stdio: "ignore", env: { ...process.env, JARVIS_DATA_DIR: dir, JARVIS_GOOGLE_ADDRESS: `http://127.0.0.1:${pretend.address().port}`, JARVIS_LIVE_ADDRESS: `ws://127.0.0.1:${pretend.address().port}/live`, WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --use-fake-ui-for-media-stream --use-fake-device-for-media-stream${camera ? ` --use-file-for-fake-video-capture=${camera}` : ""}` } });
@@ -38,23 +40,26 @@ async function attach(page) {
   socket.onmessage = ({ data }) => { const m = JSON.parse(data); if (m.id) { waiting.get(m.id)?.(m); waiting.delete(m.id); } else if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); };
   const cdp = (method, params = {}) => new Promise((ok) => { waiting.set(++next, (m) => ok(m.result ?? m)); socket.send(JSON.stringify({ id: next, method, params })); });
   await cdp("Runtime.enable");
-  const js = async (expression) => { const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result?.value; };
+  const js = async (expression) => { const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? JSON.stringify(r.exceptionDetails.exception?.value) ?? r.exceptionDetails.text); return r.result?.value; };
   return { cdp, js, errors, id: page.id };
 }
-const page = async (part, ms) => attach(await until(`the page ${part}`, async () => (await pages()).find((p) => p.url.includes(part)), ms));
+const page = async (part, ms) => attach(await until(`the page ${part}`, async () => (await pages()).find((p) => (part ? p.url.includes(part) : !p.url.includes("?"))), ms));
 const press = async (p, x, y, kind = "left") => { for (const type of ["mousePressed", "mouseReleased"]) await p.cdp("Input.dispatchMouseEvent", { type, x, y, button: kind, clickCount: 1 }); };
 
 try {
   const small = await page("?companion", 40000);
   await until("the companion", () => small.js(`!!document.querySelector('[data-testid=companion]')`));
   const invoke = (name, args = {}) => small.js(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(name)}, ${JSON.stringify(args)})`);
-  const ask = async (request) => { const t = await invoke("submit", { request }); return until(`"${request}"`, async () => (await invoke("tasks")).find((x) => x.id === t.id && x.completed_at), 25000); };
+  const ask = async (request) => { const t = await invoke("submit", { request }); const done = await until(`"${request}"`, async () => (await invoke("tasks")).find((x) => x.id === t.id && x.completed_at), 25000); assert.equal(done.status, "COMPLETED", `"${request}" (${done.tool}): ${done.error} ${done.recovery}`); return done; };
   const box = (part) => until(`the window ${part}`, () => windows(app.pid).find((w) => w.title.includes(part)));
   await invoke("set_google_key", { key: "pretend-key-000000000077" });
   await small.js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'key', payload: true })`);
 
-  // 1. An explanation with a drawing gets a panel of its own.
+  const only = process.env.JARVIS_ONLY?.split(","), part = (n) => !only || only.includes(String(n));
+  const picture = async (p, name) => { if (shots) writeFileSync(join(resolve(shots), name), Buffer.from((await p.cdp("Page.captureScreenshot", { format: "png" })).data, "base64")); };
   const flow = (more = "") => [{ text: "A search halves the list each time." }, { text: `\n\n\`\`\`flow\ntitle: Binary search\n(Start) -> Is it the middle one?\nIs it the middle one? -> (Found): yes\nIs it the middle one? -> Take the half that fits: no\nTake the half that fits -> Is it the middle one?\n${more}\`\`\`` }];
+  // 1 to 3. An explanation with a drawing gets a panel of its own.
+  if (part(1)) {
   typed.answers.push(flow());
   await invoke("submit", { request: "explain binary search with a diagram please" });
   let panel = await page("?panel");
@@ -69,7 +74,7 @@ try {
 
   // 2. "Add a step" changes the same panel.
   typed.answers.push(flow("(Found) -> Show it\n"));
-  assert.equal((await ask("add another step at the end please")).status, "COMPLETED");
+  await ask("add another step at the end please");
   await until("the new step", () => panel.js(`document.querySelectorAll('.d-node').length === 5`));
   assert.equal((await pages()).filter((p) => p.url.includes("?panel")).length, 1);
   assert(JSON.stringify(typed.received.at(-1).contents).includes("Take the half that fits"), "Google didn't get the drawing it should change");
@@ -106,7 +111,10 @@ try {
   await ask("close all panels");
   await until("no panels again", async () => !(await pages()).some((p) => p.url.includes("?panel")));
   console.log("3  moves, grows, goes full screen, is pinned, tiled, closed and brought back by asking");
+  }
 
+  if (!part(4)) { /* not asked for */ } else if (hidden) console.log("4  left out: needs the real screen");
+  else {
   // 4. A live window: what changes there changes here, and a click here lands there.
   const source = join(dir, "p.cs"), program = join(dir, "live.exe");
   writeFileSync(source, `using System; using System.Windows.Forms; using System.Drawing; public class P : Form { [STAThread] public static void Main() { Application.Run(new P()); } int n = 0;
@@ -115,7 +123,7 @@ try {
   practice = spawn(program, { stdio: "ignore" });
   await until("the practice window", () => windows(practice.pid)[0]);
   await sleep(400);
-  assert.equal((await ask("float this window")).status, "COMPLETED");
+  await ask("float this window");
   const live = await page("?panel");
   await until("the live view", () => live.js(`!!document.querySelector('[data-testid=live]')`));
   await ask("put it on the right");
@@ -134,11 +142,13 @@ try {
   practice.kill(); practice = undefined;
   await until("the live view to go with its window", async () => !(await pages()).some((p) => p.url.includes("?panel")), 9000);
   console.log("4  a floating window is live: it changes with the real one, and clicks reach the real one");
+  }
 
   // 5. A live web page, which gets nothing of JARVIS.
-  assert.equal((await ask("open example.com in a panel")).status, "COMPLETED");
+  if (part(5)) {
+  await ask("open example.com in a panel");
   const web = await page("example.com", 30000);
-  await until("the page's text", () => web.js(`document.body.innerText.includes('Example')`));
+  await until("the page's text", async () => { const seen = await web.js(`location.href + ' | ' + document.readyState + ' | ' + document.title + ' | ' + (document.body?.innerText ?? 'no body').slice(0, 200)`); if (seen.includes("Example Domain")) return true; throw new Error(seen); }, 25000);
   for (const name of ["snapshot", "tasks", "submit", "panels", "hand_mouse"]) {
     const refused = await web.js(`window.__TAURI_INTERNALS__ ? window.__TAURI_INTERNALS__.invoke('${name}', { request: 'system status', x: 0, y: 0, act: 'down' }).then(() => 'ALLOWED', (e) => 'refused') : 'nothing there'`);
     assert.notEqual(refused, "ALLOWED", `a web page could use ${name}`);
@@ -146,20 +156,22 @@ try {
   await ask("close it");
   await until("the page to close", async () => !(await pages()).some((p) => p.url.includes("example.com")));
   console.log("5  a web page floats live, and can't reach anything of JARVIS");
+  }
 
   // 6. Sizes and characters.
+  if (part(6)) {
   const change = async (c) => { const config = await invoke("change_config", { change: c }); await small.js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'config', payload: ${JSON.stringify(config)} })`); };
   for (const look of ["core", "tide", "pip", "ember", "prism"]) {
     await change({ companion_look: look, companion_size: "small" });
     await until(look, () => small.js(`document.querySelector('.character')?.dataset.look === '${look}'`));
     await sleep(350);
-    photo(await box("JARVIS companion"), `small-${look}.png`);
+    if (hidden) await picture(small, `small-${look}.png`); else photo(await box("JARVIS companion"), `small-${look}.png`);
   }
   const mini = await box("JARVIS companion");
   assert(mini.w < 200 && mini.h < 200, `small is ${mini.w} by ${mini.h}`);
   await change({ companion_size: "cursor" });
   await until("the cursor size", () => small.js(`document.querySelector('[data-testid=companion]').dataset.mode === 'cursor'`));
-  for (const [x, y] of [[500, 400], [900, 620]]) {
+  for (const [x, y] of hidden ? [] : [[500, 400], [900, 620]]) {
     native(`[W]::Mouse(${x}, ${y})`);
     const c = await until("him beside the mouse", () => windows(app.pid).find((v) => v.title.includes("companion") && Math.abs(v.x - x) < 90 && Math.abs(v.y - y) < 90), 6000);
     assert(!(x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h), "he is under the mouse");
@@ -168,8 +180,10 @@ try {
   await change({ companion_size: "full" });
   await until("the bar", () => small.js(`!!document.querySelector('.pill')`));
   console.log("6  five characters, small, beside the mouse without catching clicks, and back to the bar");
+  }
 
   // 7. Hands: the camera, its light, panes in the air, and the camera going off.
+  if (part(7)) {
   await invoke("hands_open", { mode: "air" });
   const stage = await page("?hands-air", 20000);
   await until("the camera light", () => stage.js(`document.querySelector('.air-light').dataset.on === 'true'`), 45000);
@@ -183,8 +197,49 @@ try {
   await ask("turn off the camera");
   await until("the hand window to close", async () => !(await pages()).some((p) => p.url.includes("?hands")));
   console.log("7  the hand window shows its light, puts the answer into panes, and goes away with the camera");
+  assert.deepEqual(stage.errors, []);
+  }
 
-  assert.deepEqual([...small.errors, ...stage.errors], []);
+  // 8. What each state costs, only when asked for: JARVIS_ONLY=8.
+  if (only?.includes("8")) {
+    const cost = async (what, seconds = 5) => {
+      const all = JSON.parse(spawnSync("powershell", ["-NoProfile", "-Command", `$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId; $ids = @(${app.pid}); do { $n = $ids.Count; $ids = @($ids + ($all | Where-Object { $ids -contains $_.ParentProcessId }).ProcessId | Select-Object -Unique) } while ($ids.Count -gt $n)
+        $a = Get-Process -Id $ids -EA SilentlyContinue; $c = ($a | Measure-Object -Sum { $_.TotalProcessorTime.TotalSeconds }).Sum; Start-Sleep ${seconds}; $b = Get-Process -Id $ids -EA SilentlyContinue; $d = ($b | Measure-Object -Sum { $_.TotalProcessorTime.TotalSeconds }).Sum
+        @{ n = $b.Count; private = [int](($b | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB); set = [int](($b | Measure-Object WorkingSet64 -Sum).Sum / 1MB); cpu = [math]::Round(($d - $c) / ${seconds} / [Environment]::ProcessorCount * 100, 2) } | ConvertTo-Json -Compress`], { encoding: "utf8" }).stdout);
+      console.log(`${what.padEnd(34)} private ${String(all.private).padStart(5)} MB, working set ${String(all.set).padStart(5)} MB, processor ${all.cpu}%, ${all.n} processes`);
+      return all;
+    };
+    const change = async (c) => { const config = await invoke("change_config", { change: c }); await small.js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'config', payload: ${JSON.stringify(config)} })`); };
+    const gone = (part) => until(`${part} to close`, async () => !(await pages()).some((p) => p.url.includes(part)));
+    await until("the command center", async () => (await pages()).some((p) => !p.url.includes("?")));
+    await cost("command center open");
+    await (await page("", 5000)).js("window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })").catch(() => {});
+    await sleep(16000);
+    const idle = await cost("waiting as the bar", 8);
+    await change({ companion_look: "pip", companion_size: "small" }); await sleep(16000);
+    await cost("waiting, small", 8);
+    await change({ companion_size: "full" });
+    typed.answers.push(flow());
+    await invoke("submit", { request: "explain binary search with a diagram please" });
+    await page("?panel"); await sleep(5000);
+    await cost("one drawing open");
+    await ask("close all panels"); await gone("?panel"); await sleep(3000);
+    await invoke("hands_open", { mode: "air" });
+    const stage = await page("?hands-air", 20000);
+    const began = Date.now();
+    await until("the camera light", () => stage.js(`document.querySelector('.air-light').dataset.on === 'true'`), 45000);
+    console.log(`the hand window was ready after ${((Date.now() - began) / 1000).toFixed(1)} s`);
+    await sleep(2000);
+    await cost("hands in the air");
+    await ask("turn off the camera"); await gone("?hands"); await sleep(9000);
+    const after = await cost("after closing everything");
+    // Five panels opened and closed: whatever that leaves behind for good would add up over a day.
+    for (let i = 0; i < 5; i++) { typed.answers.push(flow()); await ask(`explain binary search with a diagram, round ${i}`); await page("?panel"); await sleep(500); await ask("close all panels"); await gone("?panel"); }
+    await sleep(8000);
+    const later = await cost("after five more panels");
+    console.log(`left behind by five panels: ${later.private - after.private} MB; more than before anything was opened: ${after.private - idle.private} MB`);
+  }
+  assert.deepEqual(small.errors, []);
   const memory = await invoke("snapshot");
   console.log(`memory at the end: ${Math.round(memory.jarvis_memory / 1048576)} MB in ${memory.jarvis_processes} processes`);
   await invoke("set_google_key", { key: null });

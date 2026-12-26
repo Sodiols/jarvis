@@ -147,12 +147,14 @@ fn make(handle: &AppHandle, content: Value) -> Result<(), String> {
     let pointer = { let _pixels = Pixels::real(); jarvis_core::screen::pointer() }.map(|p| (p.x, p.y));
     let (x, y) = spot(((wide * scale) as i32, (high * scale) as i32), area, &taken, pointer);
     let config = config(handle);
-    let look = |b: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>| b.title(&title).inner_size(wide, high).min_inner_size(220.0, 60.0).always_on_top(true).skip_taskbar(true).visible(false).focused(false).theme(Some(tauri::Theme::Dark));
+    fn look<'a>(b: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, title: &str, size: (f64, f64)) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+        b.title(title).inner_size(size.0, size.1).min_inner_size(220.0, 60.0).always_on_top(true).skip_taskbar(true).visible(false).focused(false).theme(Some(tauri::Theme::Dark))
+    }
     let window = if kind == "web" {
         let url: tauri::Url = content["url"].as_str().unwrap_or("").parse().map_err(|_| "That isn't a web address.")?;
         let popups = handle.clone();
         // A page gets nothing of JARVIS: this label is in no capability, and it can only go to web addresses.
-        look(WebviewWindowBuilder::new(handle, &label, WebviewUrl::External(url)))
+        look(WebviewWindowBuilder::new(handle, &label, WebviewUrl::External(url)), &title, (wide, high))
             .on_navigation(|to| matches!(to.scheme(), "https" | "http" | "about"))
             .on_new_window(move |to, _| {
                 open(&popups, json!({ "kind": "web", "url": to.to_string(), "title": to.host_str().unwrap_or("") }));
@@ -161,7 +163,7 @@ fn make(handle: &AppHandle, content: Value) -> Result<(), String> {
             .build()
     } else {
         let glass = config.as_ref().is_some_and(|c| c.glass && c.performance != "low");
-        let mut b = look(WebviewWindowBuilder::new(handle, &label, WebviewUrl::App("index.html?panel".into()))).decorations(false).transparent(true).shadow(false).focusable(kind != "answer");
+        let mut b = look(WebviewWindowBuilder::new(handle, &label, WebviewUrl::App("index.html?panel".into())), &title, (wide, high)).decorations(false).transparent(true).shadow(false).focusable(kind != "answer");
         if glass {
             b = b.effects(WindowEffectsConfig { effects: vec![WindowEffect::Acrylic], state: None, radius: None, interactive: false, color: Some(tauri::window::Color(5, 13, 25, 178)) });
         }

@@ -1235,6 +1235,55 @@ fn presses_and_types_in_a_real_window() {
     if let Err(e) = result { std::panic::resume_unwind(e) }
 }
 
+/// A long job works in its own window while the owner is in another one: add `-- --ignored own_window --nocapture`.
+#[test]
+#[ignore = "opens two windows and uses the keyboard for a few seconds"]
+fn a_job_works_in_its_own_window_and_gives_the_owners_back() {
+    use jarvis_core::{desktop, screen};
+    use serde_json::json;
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let mut first = practice_window(&rig.dir);
+    let theirs = std::process::Command::new(rig.dir.join("practice.exe")).spawn().unwrap();
+    let mut theirs = theirs;
+    let window = |pid: u32| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(w) = desktop::windows().into_iter().find(|w| w.pid == pid) { break w }
+            assert!(Instant::now() < end, "a practice window never came up");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let (job, owner) = (window(first.id()), window(theirs.id()));
+    let shows = |w: &desktop::Window, text: &str| screen::controls(w).unwrap().iter().any(|c| c.name == text);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // The words are in the request, so these harmless presses need no yes.
+        typed_google(vec![
+            calls(&[("plan_steps", json!({"steps": ["Count"]})), ("press_button", json!({"name": "Count up"}))]),
+            calls(&[("wait", json!({"seconds": 2}))]),
+            calls(&[("press_button", json!({"name": "Count up"})), ("step_done", json!({"number": 1, "seen": "counted 2"}))]),
+            calls(&[("job_finished", json!({"summary": "Counted to two."}))]),
+        ]);
+        rig.engine.set_google_key(Some("pretend-key-000000000011")).unwrap();
+        desktop::focus(&job);
+        let id = rig.engine.submit("start a job to press count up twice in this window").unwrap().id;
+        let end = Instant::now() + Duration::from_secs(15);
+        while !shows(&job, "counted 1") { assert!(Instant::now() < end, "{:?}", rig.engine.tasks().unwrap().into_iter().take(3).collect::<Vec<_>>()); std::thread::sleep(Duration::from_millis(40)); }
+        // The owner goes on working somewhere else.
+        std::thread::sleep(Duration::from_millis(500));
+        desktop::focus(&owner);
+        let t = rig.wait(id);
+        assert_eq!(t.status, Status::Completed, "{t:?}");
+        assert!(shows(&job, "counted 2"), "the job went on in its own window");
+        assert!(shows(&owner, "nothing yet"), "the job must never touch the owner's window");
+        assert_eq!(desktop::front(), owner.handle, "the owner's window is in front again");
+        rig.engine.set_google_key(None).unwrap();
+    }));
+    let _ = (first.kill(), first.wait(), theirs.kill(), theirs.wait());
+    let _ = rig.engine.set_google_key(None);
+    if let Err(e) = result { std::panic::resume_unwind(e) }
+}
+
 /// The mouse in a program that draws everything itself, like a video editor: add `-- --ignored mouse --nocapture`.
 #[test]
 #[ignore = "opens a window and moves the mouse for a few seconds"]

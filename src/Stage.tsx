@@ -300,7 +300,7 @@ export function Stage({ mode }: { mode: "air" | "desk" }) {
         </>
       )}
       <canvas ref={canvas} className="air-hands" />
-      <p className="air-light" data-on={ready}><i />{ready ? "Camera on" : allowed ? "Starting the camera" : "Hand control is off"}</p>
+      <p className="air-light" data-on={ready}><i />{ready ? "Camera on" : allowed ? "Starting. The first time takes a little longer" : "Hand control is off"}</p>
       {!allowed && config && <div className="air-off"><p>Hand control needs the camera. The picture stays on this PC and is never kept.</p><button onClick={() => void api.changeConfig({ hands_enabled: true }).then((c) => { setConfig(c); void emit("config", c); })}>Turn on the camera</button></div>}
       {trouble && <p role="alert" className="air-trouble">{trouble}</p>}
       {mode === "air" && !bare && ready && (

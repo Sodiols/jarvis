@@ -6,7 +6,7 @@ export interface Tracker { video: HTMLVideoElement; look: (at: number) => Raw[] 
 
 export async function openTracker(low: boolean): Promise<Tracker> {
   // The camera first, so a "no" costs nothing.
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: low ? 480 : 640 }, height: { ideal: low ? 360 : 480 }, frameRate: { ideal: 30, max: 30 }, facingMode: "user" } });
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: low ? 480 : 640 }, height: { ideal: low ? 270 : 360 }, frameRate: { ideal: 30, max: 30 }, facingMode: "user" } });
   const video = document.createElement("video");
   const drop = () => stream.getTracks().forEach((t) => t.stop());
   try {
