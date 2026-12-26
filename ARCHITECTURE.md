@@ -1,0 +1,94 @@
+# Architecture
+
+```text
+companion       \
+command center   --typed IPC-->  main.rs  -->  Engine::submit
+tray, shortcuts /                            1. refuse if paused, too long, or it looks like a secret
+Google (live.rs, google.rs) --> Reach ---->  2. intent.rs: fixed phrases -> one tool, or a list of steps; anything else -> chat
+                                             3. tools.rs: risk + autonomy mode -> run now, or ask
+                                             4. execute on a thread, with cancel token and time limit
+                                             5. verify against the real result
+                                             6. store.rs: SQLite record -> event to the window
+```
+
+| Part | Job |
+|---|---|
+| `core/src/engine.rs` | The only way anything runs. Approvals, cancelling, emergency stop, concurrency limit (6) |
+| `core/src/tools.rs` | The complete list of abilities, each with risk, limits, verification and rollback |
+| `core/src/intent.rs` | Phrase rules and the secret detector |
+| `core/src/ai.rs` | Runs the offline AI and speech recognition, and turns its proposals into plans |
+| `core/src/ai_tools.json`, `ai_rules.txt` | The actions the AI may propose, and its instructions |
+| `core/src/when.rs` | Reads times such as "tomorrow at 9" |
+| `core/src/live.rs`, `live_rules.txt`, `live_tools.json` | The live conversation with Google Gemini |
+| `core/src/secrets.rs` | The Google key, in Windows Credential Manager |
+| `core/src/weather.rs` | Weather from Open-Meteo |
+| `src/Hud.tsx`, `Lens.tsx` | The main screen |
+| `src/Settings.tsx` | The 13 settings sections |
+| `src/live.ts`, `public/tap.js` | Microphone and voice streaming for Google |
+| `core/src/google.rs`, `google_rules.txt` | Typed requests through Google, step by step, and Google Search |
+| `core/src/desktop.rs` | Installed apps, open windows, volume, and the few checked ways anything is opened |
+| `core/src/screen.rs` | Reads a window: controls from Windows' accessibility tree, text by Windows' own recogniser |
+| `core/src/input.rs` | Pressing, typing and keys in other programs, and what is off limits |
+| `core/src/marks.rs` | Highlights: one small layered window that clicks pass through |
+| `core/src/record.rs` | Screen recording to MP4 with Windows Media Foundation |
+| `core/src/web.rs` | Site names, search addresses, public pages as text, Wikipedia |
+| `src/Companion.tsx`, `voice.ts` | The small window over the desktop. It owns the microphone and the voice |
+| `src/Markdown.tsx`, `text.ts` | Written answers: headings, tables, code, formulas, diagrams |
+| `core/src/projects.rs` | Read-only Git queries and handover documents |
+| `core/src/store.rs` | SQLite with migrations and FTS5 search |
+| `core/src/config.rs` | Typed, validated settings |
+| `core/src/resources.rs` | Windows readings, including JARVIS's whole process tree |
+| `src/state.ts` | What the core graphic shows, derived only from real tasks |
+
+A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL` first. It can end as `FAILED`, `CANCELLED` or `BLOCKED` (not understood). Status changes are conditional updates in the database, so an approval works once. After a crash, unfinished tasks are marked failed and never re-run.
+
+## Decisions
+
+1. **Tauri 2, React, TypeScript, Tailwind, Rust, SQLite.** The spec's recommended stack. The core is a separate crate so its tests don't need a window.
+2. **Fixed phrases first, then a local model.** Fixed phrases are instant and never wrong. Everything else goes to Gemma 4 E2B on this computer: no cost, no account, nothing sent online.
+3. **SQLite compiled in** instead of the Windows copy, so FTS5 and the version are known.
+4. **Threads, no async runtime** in the core. At most six tasks run at once.
+5. **Settings are JSON**, not the spec's YAML: `serde_json` was already needed, and the Rust YAML library is unmaintained. Names and defaults match the spec.
+6. **A damaged settings file is set aside** and JARVIS starts in observer mode, so damage can't widen permissions.
+7. **Closing hides to the tray.** Exit is in the tray menu.
+8. **Windows system fonts** instead of bundling Inter and JetBrains Mono. Nothing to download, and Bangla works.
+9. **Autonomous mode behaves like balanced** for now, because there are no authorised workflows for it to run. The settings page says so.
+10. **Forgetting a memory also clears its text from the activity history.**
+11. **A reminder is a to-do with a due time.** One table and one list.
+12. **Reminders are checked every 5 seconds** instead of using one long timer, which would be wrong after the laptop sleeps. Each is marked and read in one database statement, so it is announced once.
+13. **Reminders still fire while JARVIS is paused.** They are the owner's own request and change nothing.
+14. **Spoken replies use only voices installed in Windows.** Online voices are filtered out because they would send the text away. This is text to speech, not the realtime voice the spec asks for.
+15. **`jiff` for dates and timezones**, because the owner's timezone is a setting and the Rust standard library has none.
+16. **A due reminder brings the window up without taking keyboard focus.** Windows drops pop-ups without an error when notifications are switched off, as they are on this PC.
+17. **Git is run as a program with fixed, read-only arguments**, not through a library. It reads every repository layout the owner's Git does, and nothing typed becomes an argument except an approved project's path.
+18. **Handovers are saved in JARVIS's own folder**, never in the project. What JARVIS can't know, such as test results, is listed as unknown. Coding agents' private transcripts are not read.
+19. **The AI must choose an action before it may speak.** Its answer is forced into one of a few JSON shapes with the choice first. With the model's own tool format it picked correctly in 14 of 26 requests and often claimed to have done things; with this, 23 of 26.
+20. **False claims are caught in code.** Talk that says "I have added..." or "I'll remind you..." is dropped before it is shown or spoken. The model must then name the action, and the owner must approve it.
+21. **The AI proposes, the engine decides.** A proposal becomes the same plan a typed phrase would give, with the same approvals. Times stay in the owner's words and are read by `when.rs`, because small models are bad at dates.
+22. **llama.cpp and whisper.cpp run as separate programs**, so a crash can't take JARVIS down and their memory is fully returned. A Windows job object ends them with JARVIS. The processor version is used: the integrated graphics were no faster and took 15 seconds to load instead of 4.
+23. **The model unloads after 5 minutes without use** and starts loading as soon as the talk key is pressed.
+24. **Hold to talk, no wake word.** The microphone is on only while the button or keys are held, and the window always comes up first.
+25. **Google Gemini Live (`gemini-4-live`) for the natural voice**, by the owner's decision on 2026-12-26. Sound goes both ways over one WebSocket opened by the Rust core, so the key never reaches the page. Offline speech stays as the fallback.
+26. **Google proposes, the engine decides,** exactly like the offline AI. Functions are blocking, so it can't announce a result before it exists. Deleting waits for a click in the window.
+27. **Memories and to-dos are not sent when a conversation starts.** Google gets them only through the `recall` and `list_tasks` functions. The owner's name, work and city are sent.
+28. **The main screen is a cinematic HUD**, by the owner's decision, overriding the spec's restraint about it. Every reading is real. The outer ring is the current day with reminders on it, the arcs are processor and memory load, and the lens follows the sound level. The style follows the owner's reference picture; the drawings are our own.
+29. **The window has no Windows title bar.** The page provides dragging, minimise, maximise and hide.
+30. **Settings save themselves** when a field is left.
+
+31. **Apps come from Windows' own list** (`shell:AppsFolder`, what the Start menu shows), not from a list in the code. Text only ever chooses an entry; it never becomes a path or a command. An app that is already open is brought forward.
+32. **One engine for voice, typing and the companion.** Google's requests, live or typed, and the steps of a longer request all go through `Reach` into `Engine::begin`, so the approvals are the same everywhere. `tasks.origin` says who asked.
+33. **Typed requests use Google when it is on**, by the owner's V6 specification: Gemini Helium, then 3.8 Flash, then 3.6 Flash, each with its own free allowance, then Gemma on this PC. Once something has been done, it never starts over with another model.
+34. **Google Search runs in its own short live session**, because on a free key only the live model may search. An answer that came without a search is rejected. Without Google, Wikipedia is used.
+35. **The transcript language is set to English.** It was left to automatic detection, which took the owner's accent for Hindi. If Google refuses the setting, the connection is retried without it.
+36. **The companion owns the voice**, and the command center is closed for real instead of hidden, which frees its memory.
+37. **The companion's window is exactly as large as its content** and can't take the keyboard unless the owner chooses to type, so nothing invisible is ever in the way.
+38. **An unknown address is shown to the owner first** (not searches, well-known sites, bare site names or what Google Search itself found) once an AI has read both something private and something written by strangers. Otherwise a hostile page could have it put private facts into a web address.
+39. **Saying "stop everything" ends all work but doesn't pause JARVIS.** The button still pauses, as before.
+40. **`speak_replies` was replaced by `answer_mode`**, which starts as speaking and writing. The old setting is read and ignored.
+41. **Controls are pressed by name through Windows' accessibility tree**, not by moving the mouse. A real click is the last resort, only when nothing covers the control, and the pointer goes back.
+42. **Pressing and typing ask by themselves, after looking.** Only then is it known which button "that one" is, so the question names the exact label and program. `must_ask` in `tools.rs` decides; `approved` in a task's details is only ever written by `ask_first`.
+43. **Off limits:** terminals (also VS Code's), the Run box, Windows search, system tools, password managers, password fields and address bars. Typing there would be running commands or handling secrets.
+44. **It runs inside JARVIS, not in a separate helper process.** Windows' time limits already keep a frozen program from freezing JARVIS.
+45. **Chrome describes a page only after being asked what is at a point inside it.** Asking for the whole window returns the frame alone, however often it is asked. See `walk` in `screen.rs`.
+
+Not built, because nothing uses them yet: resuming a list of steps after a restart, and automatic retries.

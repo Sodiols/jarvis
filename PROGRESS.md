@@ -1,0 +1,120 @@
+# Progress and handover
+
+Last updated 2026-12-26. Nothing is committed yet: the repository was created with `git init` and has no commits.
+
+## V6 in short
+
+Root causes found on 2026-12-26, all fixed:
+
+| Problem | Cause |
+|---|---|
+| "Open Chrome" failed | Apps came from a list of five in the code. Chrome was not on it, for typing, voice and both AIs |
+| Hindi under the core | Google was given no language for the transcript, so it guessed from the accent. JARVIS's rules also allowed Bangla |
+| Typing was less clever than talking | Typed requests only ever reached Gemma on this PC |
+| "I can't do that" | There were no abilities for the web, the screen, windows, recording or several steps |
+| Only inside its own window | There was only one window, and it also held the microphone |
+
+## Acceptance tests (specification section 37)
+
+"Real" means on the owner's desktop with real programs. "Pretend Google" means against a stand-in on this PC, because tests never use the owner's key.
+
+| Test | Status | How |
+|---|---|---|
+| 01 Open Chrome | COMPLETED AND VERIFIED | Real, typed, and from spoken sound (synthetic voice) through Whisper in 0.9 s |
+| 02 Open VS Code | COMPLETED AND VERIFIED | Real |
+| 03 Offline: Calculator | COMPLETED AND VERIFIED | Real, with no AI and no key. The network was not unplugged; the path never uses it |
+| 04 Same intelligence for voice and typing | IMPLEMENTED BUT UNVERIFIED with real Google | Same actions and rules; both tested with pretend Google |
+| 05 English transcript | WORKS WITH THE OWNER | The owner talked through the real Google on 2026-12-26 and the history is in English |
+| 06 Companion over other programs | COMPLETED AND VERIFIED | Real: comes up without taking the keyboard. All three shortcuts pressed in the app test |
+| 07 Written explanation | COMPLETED AND VERIFIED | Real window, pretend Google's words |
+| 08 Google search | COMPLETED AND VERIFIED | Real: confirmed from the browser's title. Say "and explain it" for research as well |
+| 09 What is on my screen | COMPLETED AND VERIFIED | Real, read on this PC and explained by Gemma. With Google: only pretend |
+| 10 Show me a button | COMPLETED AND VERIFIED | Real: outline measured on Calculator's Seven, on the second, scaled screen |
+| 11, 12 Recording | COMPLETED AND VERIFIED | Real: pause left out of the file, file opened and its length read back |
+| 13 Several steps | COMPLETED AND VERIFIED for open and search | Real. Explaining as a third step: pretend Google |
+| 14 "Explain that more simply" | COMPLETED AND VERIFIED | Pretend Google |
+| 15 Interruption | COMPLETED AND VERIFIED | About 60 ms, pretend Google and Windows voice |
+| 16 Google unavailable | COMPLETED AND VERIFIED | Pretend Google out of quota, busy and gone |
+| 17 App not installed | COMPLETED AND VERIFIED | |
+| 18 Hide JARVIS | COMPLETED AND VERIFIED | Stays as a small sign while recording, on purpose |
+| 19 Stop everything | COMPLETED AND VERIFIED | |
+| 20 Asks first | COMPLETED AND VERIFIED | Deleting, closing a window, and Google looking at the screen |
+| 21 Keeps things after a restart | COMPLETED AND VERIFIED | A list of steps is not resumed, only reported |
+| 22 Performance | Measured below | Speaking and live guidance were not measured |
+
+## Pressing and typing in other programs
+
+COMPLETED AND VERIFIED on 2026-12-26 with a window made for the test and a real page in a separate Chrome (five runs in a row): pressing, ticking, choosing by number, typing with read-back, keys, refusing a password field and an address bar, waiting for a yes on "Delete everything" and "Buy now", and every rule for Google with a pretend Google.
+
+IMPLEMENTED BUT UNVERIFIED: the real Google using it, the refusal to type in VS Code's own terminal, Word and other Office programs, and the mouse click used when a control can't be pressed any other way.
+
+## Known problems
+
+- In VS Code, JARVIS didn't find "Open Folder", though it pressed "File". Seen on 2026-12-26, not looked into.
+- Google sometimes says it did something, such as clearing a memory, without asking for the action. The offline AI has a check for this, the live voice doesn't.
+
+## Needs the owner
+
+1. **Google Search refuses the lookup** (seen twice on 2026-12-26), so Wikipedia answers instead. JARVIS now keeps Google's reason under Details in History: look one thing up and read it there. The live search was built from Google's documentation.
+2. The tray menu, pressed by a person.
+3. Real speech into the real microphone offline.
+4. Record with the microphone and with the computer's sound on. Sound recording was tested once, the microphone never.
+5. Live guidance ("watch my screen and guide me to ..."): IMPLEMENTED BUT UNVERIFIED.
+
+## Not started
+
+- Wake word. The usual ready-made models may not be used freely; needs a licence check first.
+- Dragging, right-clicking, and pressing things that have no name, such as in games and drawings.
+- Suggestions by itself, quiet hours, resource profiles.
+- Resuming a list of steps after a restart, pausing one, and workflows.
+- Notes, recurring reminders, calendar, editing memories, a more natural offline voice, choosing the microphone.
+- Reading a terminal or an editor's files beyond what is visible on screen.
+- Accounts (Gmail, Calendar, GitHub), overnight work, installer, signing.
+
+## Limits to know
+
+- A window that is covered or minimized can't be read or highlighted.
+- Recordings stop by themselves when less than 1 GB is free. A crash during a recording loses that file.
+- "Find the ..." means files unless it plainly means the web, such as "find the official React documentation".
+- Google's results come with search suggestions that Google asks apps to show. Only the sources are shown so far. Settle this before anyone else uses JARVIS.
+
+## Measurements
+
+Release build, whole process tree including WebView2, 2026-12-26, with the owner's other programs open:
+
+| State | Working set | Private | Processor |
+|---|---|---|---|
+| Command center open | 525 MB | 288 MB | 0.7% |
+| **Closed, companion waiting** (the usual state) | **399 MB** | **179 MB** | **0.0%** |
+| Recording 1920x1080, 20 a second | 518 MB | 299 MB | 4.9% |
+
+The target for idle is below 300 MB. Working set counts memory shared between the 7 processes more than once, so real use lies between the two figures: the target is met by the private figure, not by the other. Listening, speaking and live guidance were not measured.
+
+| Speed | Target | Measured |
+|---|---|---|
+| Accepting a command | 200 ms | 15 to 17 ms |
+| Companion appears | 300 ms | 38 ms |
+| Stops speaking when interrupted | 300 ms | about 60 ms |
+| Window ready after a start | 3 s | 1.2 to 2.5 s |
+
+With the AI awake, measured 2026-12-26 on battery:
+
+| Metric | Measured |
+|---|---|
+| Speech to text, short sentence | 0.8 s alone, 1.3 to 2.1 s in the app |
+| Answer or action, AI awake | usually 3 to 5 s |
+| First spoken request after a rest | **16 to 17 s** from letting go of the button, up from 10 to 14 s: the longer action list takes longer to read |
+| Memory, whole process tree | 3.4 GB; the model is unloaded after 5 minutes |
+| Right action on the 30 exam requests | 28, no false claims. A first run got 24; the rules were then improved, so these are no longer unseen |
+
+
+## Tests
+
+- `npm test`: interface state and core tests. Nothing is mocked.
+- After any change to the app or its test, run it three times. On 2026-12-26 faults showed up only in some runs. Once, the folder dialog did not appear within 10 seconds; the cause is unknown and it did not return in three runs.
+- `npm run test:app`: drives the built app with a throwaway data folder for about three minutes. Its windows ignore your mouse and keyboard. It speaks briefly, records the screen for a few seconds and presses the shortcuts.
+- Slow or visible tests run only by name, with `cargo test --manifest-path src-tauri/Cargo.toml -p jarvis-core --test engine -- --ignored <name> --nocapture`: `talks` (AI exam, about 2 minutes), `hears` (speech), `opens` (opens the real Calculator), `works_the_real_desktop`, `presses_and_types` (uses the keyboard for half a minute), `highlight`, `spoken_command`. In the library tests: `records` and `looks`.
+
+## Next step
+
+Let the owner go through "Needs the owner" and fix what they find, the English transcript and live search first. Then try pressing and typing in the programs they use most, starting with Office and VS Code.

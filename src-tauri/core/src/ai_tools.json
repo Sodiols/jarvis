@@ -1,0 +1,20 @@
+[
+  {"name": "system_status", "description": "Read this computer's processor, memory, disk space and battery.", "parameters": {"type": "object", "properties": {}}},
+  {"name": "open_app", "description": "Open any app installed on this computer, or bring it to the front.", "parameters": {"type": "object", "properties": {"app": {"type": "string", "description": "Its name, such as: google chrome, vs code, word"}}, "required": ["app"]}},
+  {"name": "search_web", "description": "Open a search in the owner's browser.", "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "What to search for"}, "site": {"type": "string", "enum": ["google", "youtube", "github", "wikipedia"]}}, "required": ["query"]}},
+  {"name": "look_up", "description": "Find current facts on the internet and read them: news, versions, prices, documentation.", "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}},
+  {"name": "open_site", "description": "Open a website by name or address.", "parameters": {"type": "object", "properties": {"site": {"type": "string"}}, "required": ["site"]}},
+  {"name": "look_at_screen", "description": "See what is on the owner's screen now: an error, a page, some code.", "parameters": {"type": "object", "properties": {"question": {"type": "string", "description": "What to find out about it"}}, "required": ["question"]}},
+  {"name": "point_at", "description": "Highlight a button, setting or text on the screen, to show where it is.", "parameters": {"type": "object", "properties": {"what": {"type": "string", "description": "The words on it"}}, "required": ["what"]}},
+  {"name": "record_screen", "description": "Record the screen as a video.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["start", "stop", "pause", "resume"]}, "what": {"type": "string", "enum": ["screen", "window"]}}, "required": ["action"]}},
+  {"name": "find_files", "description": "Find files or folders on this computer by name.", "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "Part of the file name"}}, "required": ["name"]}},
+  {"name": "remember", "description": "Save a lasting fact or preference the owner tells you.", "parameters": {"type": "object", "properties": {"fact": {"type": "string"}}, "required": ["fact"]}},
+  {"name": "forget", "description": "Delete one saved memory by its number.", "parameters": {"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]}},
+  {"name": "add_task", "description": "Add something to the to-do list. Give a time to make it a reminder.", "parameters": {"type": "object", "properties": {"task": {"type": "string", "description": "What to do, without the time"}, "time": {"type": "string", "description": "Only if the owner gave a time, in their words, such as: at 6 pm, in 20 minutes, tomorrow at 9, on friday evening"}}, "required": ["task"]}},
+  {"name": "finish_task", "description": "Mark a to-do as done by its number.", "parameters": {"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]}},
+  {"name": "delete_task", "description": "Delete a to-do by its number.", "parameters": {"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]}},
+  {"name": "weather", "description": "Get today's weather where the owner lives.", "parameters": {"type": "object", "properties": {}}},
+  {"name": "list_projects", "description": "List the owner's coding projects with their Git status.", "parameters": {"type": "object", "properties": {}}},
+  {"name": "project_status", "description": "Show Git changes and recent commits of one coding project.", "parameters": {"type": "object", "properties": {"project": {"type": "string"}}, "required": ["project"]}},
+  {"name": "write_handover", "description": "Write a handover document for a coding project so another coding agent can continue.", "parameters": {"type": "object", "properties": {"project": {"type": "string"}, "next_step": {"type": "string"}}, "required": ["project"]}}
+]

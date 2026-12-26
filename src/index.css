@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ground: #03060b;
+  --color-surface: #0a1626;
+  --color-line: #1b3350;
+  --color-edge: #16304f;
+  --color-accent: #69ddf5;
+  --color-ink: #eaf2f8;
+  --color-muted: #8294a3;
+  --color-ok: #46c99a;
+  --color-warn: #e9b65d;
+  --color-bad: #f16d75;
+  --font-sans: Bahnschrift, "Segoe UI Variable Text", "Segoe UI", "Nirmala UI", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+}
+
+html, body, #root { height: 100%; }
+body {
+  background: var(--color-ground);
+  color: var(--color-ink);
+  font: 400 14px/1.5 var(--font-sans);
+  user-select: none;
+  overflow: hidden;
+}
+.selectable { user-select: text; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 3px; }
+::-webkit-scrollbar { width: 10px; }
+::-webkit-scrollbar-thumb { background: var(--color-line); border: 3px solid var(--color-ground); border-radius: 5px; }
+
+/* ---- Main screen ---- */
+.hud { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 0.5rem; height: 100%;
+  background: var(--color-ground); }
+/* The bezel: a thin line with cut corners, brightest where it turns. */
+.hud-frame, .hud-frame::before { --c: 34px; position: absolute; pointer-events: none; clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c)); }
+.hud .hud-frame { position: absolute; inset: 6px; background:
+    radial-gradient(circle 190px at 0 0, var(--color-accent), transparent), radial-gradient(circle 190px at 100% 0, var(--color-accent), transparent),
+    radial-gradient(circle 190px at 0 100%, var(--color-accent), transparent), radial-gradient(circle 190px at 100% 100%, var(--color-accent), transparent),
+    radial-gradient(ellipse 260px 30px at 50% 100%, var(--color-accent), transparent), #1d4470; }
+.hud-frame::before { content: ""; inset: 2px; background: radial-gradient(ellipse 60% 55% at 50% 46%, #0a2342 0, transparent 70%), var(--color-ground); }
+.hud-notices { position: absolute; bottom: calc(100% + 0.4rem); width: min(46rem, 60vw); }
+.hud-notices > * { background: #071425f5; }
+.hud-notices > form { padding: 0.75rem; border: 1px solid var(--color-line); }
+.hud > header, .hud > div, .hud > footer { position: relative; }
+
+.panel, .panel-body, .dock, .clock, .chip { --c: 14px; clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c)); }
+.panel { padding: 1.5px; background: linear-gradient(120deg, #a8ecff, #2f6ea8 22%, #1c4570 78%, #8fdcf5); }
+.panel-left { transform: perspective(1100px) rotateY(5deg); transform-origin: left; }
+.panel-right { transform: perspective(1100px) rotateY(-5deg); transform-origin: right; }
+.panel-body { padding: 0.7rem 1rem 0.8rem; background: linear-gradient(160deg, #0a1f3a, #050d19 70%); }
+.panel-title { font-size: 1rem; font-weight: 600; letter-spacing: 0.02em; padding-bottom: 3px; border-bottom: 2px solid var(--color-accent); }
+.segments { height: 7px; background: linear-gradient(currentColor, currentColor) 0 / var(--share) 100% no-repeat, color-mix(in srgb, currentColor 16%, transparent);
+  mask: repeating-linear-gradient(90deg, #000 0 6px, transparent 6px 8px); }
+
+.clock { padding: 0.35rem 2.6rem 0.6rem; text-align: center; background: linear-gradient(#0b2645, #050d19); --c: 18px; }
+.clock-name { font-size: 0.8rem; letter-spacing: 0.32em; margin-right: -0.32em; color: var(--color-accent); }
+.chip { --c: 7px; width: fit-content; padding: 0.3rem 0.9rem; font-size: 0.85rem; background: #0b2645; color: var(--color-muted); }
+.chip-on { background: var(--color-warn); color: #1a1204; }
+
+.dock { display: flex; gap: 0.35rem; padding: 0.55rem 1.4rem 0.45rem; background: linear-gradient(#0c2747, #061222); --c: 16px; }
+.dock-gap { width: 1px; margin: 0.2rem 0.4rem; background: var(--color-line); }
+.dock-item { display: flex; flex-direction: column; align-items: center; gap: 0.15rem; width: 4.6rem; font-size: 0.78rem; color: var(--color-muted); }
+.dock-item:hover, .dock-item[aria-pressed="true"] { color: var(--color-ink); }
+.dock-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border: 1.5px solid var(--color-line); border-radius: 50%; }
+.dock-item:hover .dock-icon { border-color: var(--color-accent); }
+.dock-item[aria-pressed="true"] .dock-icon { border-color: var(--color-accent); color: var(--color-accent); }
+
+.lens-box { aspect-ratio: 1; min-height: 0; width: min(100%, 60vh); }
+.lens { width: 100%; height: 100%; overflow: visible; }
+.lens .dial { fill: var(--color-muted); font-size: 11px; }
+.lens .soft { transition: r 0.09s linear, d 0.09s linear; }
+/* At rest the rings tick twice a second, like a clock. Turning smoothly redrew the core 60 times a second and kept
+   the laptop's graphics chip about half busy. */
+.lens .slow { animation: turn 90s steps(180) infinite; }
+.lens .fast { animation: turn 60s steps(120) infinite reverse; }
+.lens:is([data-state="THINKING"], [data-state="SEARCHING"], [data-state="READING_SCREEN"], [data-state="CONNECTING"], [data-state="EXECUTING"], [data-state="VERIFYING"], [data-state="UNDERSTANDING"]) .fast { animation-duration: 3s; animation-timing-function: linear; }
+.lens[data-state="DORMANT"] :is(.slow, .fast), [data-motion="off"] .lens :is(.slow, .fast) { animation: none; }
+[data-motion="reduced"] .lens .slow { animation: none; }
+
+.talk { display: grid; place-items: center; flex-shrink: 0; width: 4rem; height: 4rem; border-radius: 50%; border: 2px solid var(--color-accent); color: var(--color-accent); background: radial-gradient(#0f3a5f, #061222); touch-action: none; }
+.talk-small { width: 2.5rem; height: 2.5rem; border-width: 1.5px; }
+.talk:hover { color: var(--color-ink); }
+.talk[aria-pressed="true"] { background: var(--color-warn); border-color: var(--color-warn); color: #1a1204; }
+.talk:disabled { opacity: 0.4; }
+
+.switch { width: 2.6rem; height: 1.4rem; border-radius: 0.7rem; background: var(--color-line); padding: 0.2rem; }
+.switch span { display: block; width: 1rem; height: 1rem; border-radius: 50%; background: var(--color-muted); transition: translate 0.15s; }
+.switch-on { background: var(--color-accent); }
+.switch-on span { translate: 1.2rem 0; background: var(--color-ground); }
+.switch:disabled { opacity: 0.4; }
+@media (max-height: 740px) { [data-panel="Processor cores"], [data-panel="Conversation"] { display: none; } }
+
+/* The core turns only while a task is really running, and never while the window is hidden. */
+.core g { transform-box: view-box; transform-origin: 50% 50%; transition: transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.core * { transition: stroke 0.3s, opacity 0.3s; }
+@keyframes turn { to { rotate: 360deg; } }
+.core[data-state="LISTENING"] g { transition-duration: 0.08s; }
+.core:is([data-state="THINKING"], [data-state="SEARCHING"], [data-state="READING_SCREEN"]) .inner { animation: turn 3s linear infinite; }
+.core[data-state="EXECUTING"] .outer { animation: turn 4s linear infinite; }
+.core[data-state="EXECUTING"] .inner { animation: turn 2.6s linear infinite reverse; }
+.core[data-state="VERIFYING"] .inner { animation: turn 1.6s linear infinite; }
+[data-motion="reduced"] .core .outer, [data-motion="off"] .core g { animation: none !important; }
+[data-motion="reduced"] .core .inner { animation-duration: 8s !important; }
+[data-motion="off"] * { transition: none !important; }
+[data-hidden="true"] * { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, .core g { animation: none !important; transition: none !important; }
+}
+
+/* ---- The companion over other programs ---- */
+html[data-companion], html[data-companion] body { background: transparent; }
+html[data-companion] #root { height: auto; }
+.companion { display: flex; flex-direction: column; gap: 8px; width: max-content; padding: 4px; --wide: 34rem; }
+.companion[data-size="bigger"] { --wide: 50rem; font-size: 17px; }
+.companion[data-size="smaller"] { --wide: 25rem; font-size: 13px; }
+.companion[data-place="top"] { flex-direction: column-reverse; }
+.pill { display: flex; align-items: center; gap: 0.7rem; align-self: center; width: 27rem; min-height: 3.6rem; padding: 0.4rem 0.6rem 0.4rem 0.7rem; border: 1.5px solid var(--color-edge); border-radius: 1.9rem; background: #050d19; }
+.companion[data-busy="true"] .pill { border-color: var(--color-accent); }
+.companion[data-rec="true"] .pill { width: 36rem; border-color: var(--color-bad); }
+/* As wide as the answer above it, so no invisible part of the window lies beside it. */
+.companion:has(.sheet) .pill { width: 100%; }
+.pill .talk { width: 2.4rem; height: 2.4rem; border-width: 1.5px; }
+.pill-button { display: grid; place-items: center; flex-shrink: 0; width: 2rem; height: 2rem; border-radius: 50%; color: var(--color-muted); }
+.pill-button:hover { color: var(--color-ink); background: var(--color-surface); }
+.pill-button svg { width: 1.1rem; height: 1.1rem; }
+.sheet { width: var(--wide); border: 1.5px solid var(--color-edge); border-top-color: var(--color-accent); border-radius: 10px; background: #050d19; }
+.sheet > header { display: flex; align-items: center; gap: 0.25rem; padding: 0.4rem 0.4rem 0.4rem 1rem; border-bottom: 1px solid var(--color-line); }
+.sheet-body { max-height: min(27rem, 60vh); overflow-y: auto; padding: 0.8rem 1.1rem 1rem; }
+/* The window is only as tall as its content, so "60vh" of it would shrink with it. */
+html[data-companion] .sheet-body { max-height: 27rem; }
+.companion[data-size="bigger"] .sheet-body { max-height: 38rem; }
+.rec-dot { width: 0.7rem; height: 0.7rem; flex-shrink: 0; border-radius: 50%; background: var(--color-bad); }
+.rec-dot[data-paused="true"] { background: transparent; border: 2px solid var(--color-bad); }
+
+.md { display: flex; flex-direction: column; gap: 0.65em; line-height: 1.55; overflow-wrap: anywhere; }
+.md h3 { margin-top: 0.4em; font-size: 1.08em; font-weight: 600; color: var(--color-accent); }
+.md h3[data-level="1"], .md h3[data-level="2"] { font-size: 1.2em; }
+.md strong { font-weight: 650; color: #fff; }
+.md em { font-style: italic; }
+.md li { position: relative; padding-left: 1.5em; }
+.md li + li { margin-top: 0.25em; }
+.md li::before { content: attr(data-mark); position: absolute; left: 0.1em; color: var(--color-accent); }
+.md blockquote { padding-left: 0.9em; border-left: 2px solid var(--color-line); color: var(--color-muted); }
+.md hr { border-color: var(--color-line); }
+.md code { font: 0.92em var(--font-mono); padding: 0.05em 0.3em; border-radius: 3px; background: var(--color-surface); }
+.md-link { color: var(--color-accent); text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+.md-code { border: 1px solid var(--color-line); border-radius: 6px; overflow: hidden; background: #030912; }
+.md-code figcaption { display: flex; justify-content: space-between; padding: 0.2rem 0.7rem; font-size: 0.8em; color: var(--color-muted); background: var(--color-surface); }
+.md-code figcaption button:hover { color: var(--color-ink); }
+.md-code pre { overflow-x: auto; padding: 0.6rem 0.8rem; line-height: 1.5; }
+.md-code pre code { padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
+.c-comment { color: #7d8fa0; } .c-text { color: #9fdcb4; } .c-word { color: #7cc4ff; } .c-number { color: #f0b98d; } .c-call { color: #e9d78f; }
+.md-table { overflow-x: auto; }
+.md table { border-collapse: collapse; width: 100%; }
+.md th, .md td { padding: 0.35em 0.7em; border-bottom: 1px solid var(--color-line); text-align: left; vertical-align: top; overflow-wrap: normal; }
+.md th { color: var(--color-accent); font-weight: 600; }
+.md-math { overflow-x: auto; font-size: 1.15em; padding: 0.2em 0; }
+.md-diagram { width: 100%; font-size: 12px; }
+.md-diagram text { fill: var(--color-ink); }
+.md-diagram rect { fill: var(--color-surface); stroke: var(--color-accent); }
+.md-diagram .lane { stroke: var(--color-line); stroke-dasharray: 3 4; }
+.md-diagram .step line, .md-diagram .step path { fill: none; stroke: var(--color-accent); stroke-width: 1.5; }
+.sources { margin-top: 0.9rem; padding-top: 0.6rem; border-top: 1px solid var(--color-line); font-size: 0.9em; }

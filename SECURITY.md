@@ -1,0 +1,45 @@
+# Security, permissions and privacy
+
+Accounts, production systems and published releases need the owner's own go-ahead. The one key JARVIS uses is a Google Gemini key made for it alone and without billing, so that a stolen key costs nothing. Notes about this particular computer are in `SECURITY.local.md`, which stays on it.
+
+## What JARVIS may do
+
+| Risk | Tools | Observer | Balanced | Autonomous |
+|---|---|---|---|---|
+| Read only | system status, file search, memory search, task list, briefing, project list and status, looking things up, reading a public page, reading the screen, highlights, stop | Runs | Runs | Runs |
+| Low risk | open an app, website, folder, project or the newest file, press or type in another program, change a window or the volume, start or pause a recording, save memory, add, finish or reopen a task, write a handover | Asks | Runs | Runs |
+| Destructive | forget memory, delete task, clear history, close a window | Asks | Asks | Asks |
+
+- **Pressing and typing in other programs** always asks first for anything labelled like Send, Buy, Delete, Allow, Install or Sign in, for "OK" and "Yes" when the question on screen is about such a thing, and for text with several lines, because Enter sends messages. The label decides, so a button with a harmless name that does harm would get through.
+- **When Google chose the press**, the owner is asked too. unless the owner had just said the label, text or key in so many words. One yes covers its other harmless presses in that program for 10 minutes. Text Google came up with itself is asked every time, in full.
+- **Never:** terminals, the Run box, Windows search, system tools, password managers, password fields and address bars. Programs running as administrator refuse JARVIS by themselves.
+- There is no tool for shell commands or programs from a path. Apps can only be opened from the Start menu's own list, and files only when they are of a kind that just shows something.
+- **The screen** is read only when asked, on this PC, and no picture is kept. Before Google gets a picture or the text of a window, the owner has to press Allow. That counts for 30 minutes, or until "stop everything". "Always allow", or the switch under Screen, ends the questions. Text that looks like a secret is left out, and then no picture is sent either. Text inside pictures can still slip through.
+- **Recordings** need a request, always show a sign with a stop button, stay in Videos, JARVIS, and are never uploaded. Sound is off until switched on in Settings.
+- **Public pages** are read only over https, never from this computer or the home network, and without any sign-in.
+- **The AI can only propose actions from this list.** It is held to the same approvals, and can misunderstand: a wrong low-risk action, such as a wrong memory or task, can happen without asking. Its replies say what was saved so mistakes are visible. Observer mode asks before every change.
+- **Microphone, offline:** on only while the talk button or Ctrl+Alt+Space is held. The recording is passed through memory to speech recognition on this computer and is never saved. The recognised text is kept in the history.
+- **Microphone, Google voice:** on from the first press until the second, until 3 quiet minutes pass, or until Stop. The main screen shows "Your voice is going to Google" the whole time.
+- **What Google receives:** the owner's voice, typed requests that aren't simple commands, recent exchanges Google itself took part in, the owner's name, work, city and the time; and memories, to-dos or results only when it asks for them through a listed function. On a free key Google may use this to improve its products. It can't read the settings, the history or files.
+- **The Google key** is in Windows Credential Manager, encrypted for this Windows account. The page can set or delete it but not read it. It is only ever sent to Google's address; tests can redirect it only to this computer.
+- **Looking things up** sends the question to Google, or to Wikipedia when Google is off.
+- **Weather** sends the city to Open-Meteo, only when asked.
+- **AI programs** listen only on this computer, on a random port with a new random key each start, and end with JARVIS.
+- File search reads names only, stays inside approved folders and does not follow links.
+- Project tools run Git with fixed read-only arguments, only in folders the owner adds. Hooks, the file monitor and signature programs are switched off, because a repository's settings can start programs. A repository's content filters (such as Git LFS) can still run, as with any `git status`, so add only trusted projects.
+- File names and commit messages that look like secrets are left out before anything is saved or shown.
+- The window can call only the commands listed in `main.rs` and has no Tauri file, shell or network permissions. A content security policy blocks remote content.
+- No administrator rights are needed.
+
+## What is stored
+
+Requests, results, tasks and memories, in `%APPDATA%\com.sodiol.jarvis`, unencrypted. Any program running as you can read them. There is no telemetry. What is sent to Google and Open-Meteo is described above.
+
+Requests that look like they contain a password, key or token are refused before anything is saved. The detector uses keywords and known key formats, so it can miss an unlabelled password.
+
+## Known gaps
+
+- Forgetting a memory erases it and the record of saving it. If the AI repeated it in another reply, that reply stays until you clear the history.
+- JARVIS trusts the files in `D:\sayem\jarvis-ai`. They were checked against published checksums when downloaded, not at every start.
+- The app is unsigned.
+- On 2026-12-25 all 461 Rust crates and all npm packages were checked against public advisories: no known vulnerabilities. `zbus_names`, `zvariant` and `zvariant_derive` are marked unmaintained; they belong to Tauri's Linux support and are not in the Windows build.

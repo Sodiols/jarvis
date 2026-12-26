@@ -1,0 +1,475 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use jarvis_core::{
+    config::Config,
+    desktop,
+    engine::{Engine, Event},
+    live::{End, Output},
+    record,
+    resources::Snapshot,
+    store::{GoogleUse, Memory, Task, Todo},
+    tools::{Tool, TOOLS},
+};
+use serde::Serialize;
+use serde_json::json;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+use tauri::{
+    ipc::{Channel, InvokeBody, InvokeResponseBody},
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+
+const SHORTCUT: &str = "ctrl+alt+j";
+const TALK_SHORTCUT: &str = "ctrl+alt+space";
+/// Shows the companion ready for typing, or hides it.
+const COMPANION_SHORTCUT: &str = "ctrl+alt+h";
+
+struct App {
+    /// Holds the startup error instead of crashing, so the window can explain what went wrong.
+    engine: Result<Arc<Engine>, String>,
+    shortcut_problem: Option<String>,
+    companion: Mutex<Companion>,
+}
+
+/// Where the companion is, and why.
+#[derive(Default)]
+struct Companion {
+    size: (f64, f64),
+    /// The last position JARVIS chose. Any other one means the owner dragged it.
+    put: Option<PhysicalPosition<i32>>,
+    /// The middle of the screen it belongs on until it is hidden, so it doesn't jump while the owner works.
+    screen: Option<(i32, i32)>,
+}
+
+impl App {
+    fn engine(&self) -> Result<&Arc<Engine>, String> {
+        self.engine.as_ref().map_err(Clone::clone)
+    }
+}
+
+#[derive(Serialize)]
+struct Boot {
+    config: Config,
+    warning: Option<String>,
+    tasks: Vec<Task>,
+    tools: &'static [Tool],
+    can_think: bool,
+    can_hear: bool,
+    has_google_key: bool,
+    version: &'static str,
+    folder: String,
+    recording: Option<record::State>,
+}
+
+#[tauri::command(async)]
+fn boot(app: State<App>) -> Result<Boot, String> {
+    let e = app.engine()?;
+    let problems: Vec<_> = [&e.config_warning, &app.shortcut_problem].into_iter().flatten().cloned().collect();
+    let warning = (!problems.is_empty()).then(|| problems.join(" "));
+    Ok(Boot { config: e.config(), warning, tasks: e.tasks()?, tools: TOOLS, can_think: e.can_think(), can_hear: e.can_hear(), has_google_key: e.has_google_key(), version: env!("CARGO_PKG_VERSION"), folder: e.folder(), recording: e.recording() })
+}
+
+#[tauri::command(async)]
+fn submit(app: State<App>, request: String) -> Result<Task, String> {
+    app.engine()?.submit(&request)
+}
+
+#[tauri::command(async)]
+fn decide(app: State<App>, id: i64, approved: bool) -> Result<Task, String> {
+    app.engine()?.decide(id, approved)
+}
+
+#[tauri::command(async)]
+fn cancel(app: State<App>, id: i64) -> Result<(), String> {
+    app.engine()?.cancel(id)
+}
+
+#[tauri::command(async)]
+fn set_paused(app: State<App>, handle: AppHandle, paused: bool) -> Result<(), String> {
+    pause(app.engine()?, &handle, paused)
+}
+
+#[tauri::command(async)]
+fn change_config(app: State<App>, change: serde_json::Map<String, serde_json::Value>) -> Result<Config, String> {
+    app.engine()?.change_config(change)
+}
+
+/// Adds a folder the owner picks in Windows' own dialog. Returns nothing when they cancel.
+#[tauri::command(async)]
+fn add_project_folder(app: State<App>, handle: AppHandle) -> Result<Option<Config>, String> {
+    let engine = app.engine()?;
+    let mut dialog = handle.dialog().file().set_title("Choose the folder that holds your projects");
+    if let Some(window) = handle.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
+    let folder = picked.into_path().map_err(|e| e.to_string())?.display().to_string();
+    let mut config = engine.config();
+    if !config.project_folders.contains(&folder) {
+        config.project_folders.push(folder);
+    }
+    engine.set_config(config).map(Some)
+}
+
+#[tauri::command(async)]
+fn warm(app: State<App>) -> Result<(), String> {
+    app.engine()?.warm();
+    Ok(())
+}
+
+/// Turns a recording, sent as raw bytes, into text.
+#[tauri::command(async)]
+fn hear(app: State<App>, request: tauri::ipc::Request) -> Result<String, String> {
+    let InvokeBody::Raw(sound) = request.body() else { return Err("The recording did not arrive.".into()) };
+    app.engine()?.hear(sound.clone())
+}
+
+/// Stores the Google key, or deletes it when none is given. There is no command to read it back.
+#[tauri::command(async)]
+fn set_google_key(app: State<App>, key: Option<String>) -> Result<Config, String> {
+    app.engine()?.set_google_key(key.as_deref())
+}
+
+/// Starts talking through Google. The channel carries his voice as raw bytes and everything else as JSON.
+#[tauri::command(async)]
+fn live_start(app: State<App>, events: Channel<InvokeResponseBody>) -> Result<(), String> {
+    let send = |events: &Channel<InvokeResponseBody>, event: serde_json::Value| {
+        let _ = events.send(InvokeResponseBody::Json(event.to_string()));
+    };
+    let last = events.clone();
+    app.engine()?.go_live(
+        move |output| match output {
+            Output::Sound(pcm) => {
+                let _ = events.send(InvokeResponseBody::Raw(pcm));
+            }
+            Output::Listening => send(&events, json!({ "kind": "listening" })),
+            Output::Interrupted => send(&events, json!({ "kind": "interrupted" })),
+            Output::Said { owner, jarvis } => send(&events, json!({ "kind": "said", "owner": owner, "jarvis": jarvis })),
+        },
+        move |end| {
+            let retry = !matches!(end, End::BadKey | End::Limit);
+            send(&last, json!({ "kind": "ended", "message": end.message(), "retry": retry }));
+        },
+    )
+}
+
+#[tauri::command(async)]
+fn live_sound(app: State<App>, request: tauri::ipc::Request) -> Result<bool, String> {
+    let InvokeBody::Raw(pcm) = request.body() else { return Err("The sound did not arrive.".into()) };
+    Ok(app.engine()?.live_sound(pcm.clone()))
+}
+
+#[tauri::command(async)]
+fn live_stop(app: State<App>) -> Result<(), String> {
+    app.engine()?.hang_up();
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn memories(app: State<App>, query: String) -> Result<Vec<Memory>, String> {
+    app.engine()?.memories(&query)
+}
+
+#[tauri::command(async)]
+fn tasks(app: State<App>) -> Result<Vec<Task>, String> {
+    app.engine()?.tasks()
+}
+
+#[tauri::command(async)]
+fn todos(app: State<App>) -> Result<Vec<Todo>, String> {
+    app.engine()?.todos()
+}
+
+#[tauri::command(async)]
+fn google_use(app: State<App>) -> Result<Vec<GoogleUse>, String> {
+    app.engine()?.google_use()
+}
+
+#[tauri::command(async)]
+fn snapshot(app: State<App>) -> Result<Snapshot, String> {
+    Ok(app.engine()?.snapshot())
+}
+
+/// The companion tells how much room it needs. The window is never larger, so it never covers anything it doesn't show.
+#[tauri::command(async)]
+fn companion_size(handle: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    if !(20.0..=1200.0).contains(&width) || !(20.0..=1200.0).contains(&height) {
+        return Err("That size makes no sense.".into());
+    }
+    handle.state::<App>().companion.lock().unwrap_or_else(|e| e.into_inner()).size = (width, height);
+    place_companion(&handle);
+    Ok(())
+}
+
+/// Shows or hides the companion. `typing` also gives it the keyboard, which it otherwise never takes.
+#[tauri::command(async)]
+fn companion_show(handle: AppHandle, on: bool, typing: bool) {
+    show_companion(&handle, on, typing);
+}
+
+#[tauri::command(async)]
+fn open_dashboard(handle: AppHandle) {
+    show(&handle);
+}
+
+/// Opens a link from an answer in the owner's browser. Only web addresses are accepted.
+#[tauri::command(async)]
+fn open_link(url: String) -> Result<(), String> {
+    desktop::browse(&url)
+}
+
+fn show_companion(handle: &AppHandle, on: bool, typing: bool) {
+    let Some(window) = handle.get_webview_window("companion") else { return };
+    if !on {
+        let _ = window.hide();
+        handle.state::<App>().companion.lock().unwrap_or_else(|e| e.into_inner()).screen = None;
+        return;
+    }
+    if !window.is_visible().unwrap_or(false) {
+        place_companion(handle);
+        let _ = window.show();
+    }
+    let had = window.is_focused().unwrap_or(false);
+    let _ = window.set_focusable(typing);
+    if typing {
+        let _ = window.set_focus();
+    } else if let Some(back) = had.then(desktop::active).flatten() {
+        // Done typing, so the keyboard goes back to the program the owner was in.
+        desktop::focus(&back);
+    }
+}
+
+/// Puts the companion where the owner wants it, on the screen they are working on.
+fn place_companion(handle: &AppHandle) {
+    let (Some(window), Some(app)) = (handle.get_webview_window("companion"), handle.try_state::<App>()) else { return };
+    let Ok(engine) = app.engine() else { return };
+    let wanted = engine.config().companion_place;
+    let mut companion = app.companion.lock().unwrap_or_else(|e| e.into_inner());
+    let middle = |r: windows::Win32::Foundation::RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let own: Option<(i32, i32)> = wanted.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+    let at = *companion.screen.get_or_insert_with(|| own.unwrap_or_else(|| desktop::active().and_then(|w| desktop::place(w.handle)).map_or((0, 0), middle)));
+    let screens = window.available_monitors().unwrap_or_default();
+    let holds = |m: &&tauri::Monitor| {
+        let (p, s) = (m.position(), m.size());
+        (p.x..p.x + s.width as i32).contains(&at.0) && (p.y..p.y + s.height as i32).contains(&at.1)
+    };
+    let Some(screen) = screens.iter().find(holds).cloned().or_else(|| window.primary_monitor().ok().flatten()) else { return };
+    let scale = screen.scale_factor();
+    let used = companion.size;
+    let (w, h) = ((companion.size.0 * scale).round() as i32, (companion.size.1 * scale).round() as i32);
+    let area = screen.work_area();
+    let (left, top, right, bottom) = (area.position.x, area.position.y, area.position.x + area.size.width as i32, area.position.y + area.size.height as i32);
+    let gap = (14.0 * scale) as i32;
+    let (x, y) = match (own, wanted.as_str()) {
+        // A dragged companion keeps the middle of its lower edge, so answers grow upwards from it.
+        (Some((x, y)), _) => (x - w / 2, y - h),
+        (_, "top") => ((left + right - w) / 2, top + gap),
+        (_, "bottom_right") => (right - w - gap, bottom - h - gap),
+        _ => ((left + right - w) / 2, bottom - h - gap),
+    };
+    let put = PhysicalPosition { x: x.min(right - w).max(left), y: y.min(bottom - h).max(top) };
+    companion.put = Some(put);
+    drop(companion);
+    // Moving first lets Windows apply the new screen's scaling before the size is set.
+    let _ = window.set_position(put);
+    let _ = window.set_size(LogicalSize { width: w as f64 / scale, height: h as f64 / scale });
+    let _ = window.set_position(put);
+    // The size may have changed meanwhile, on another thread that was quicker. The newest one has to win.
+    if app.companion.lock().unwrap_or_else(|e| e.into_inner()).size != used {
+        place_companion(handle);
+    }
+}
+
+/// Remembers where the owner dropped the companion.
+fn companion_moved(handle: &AppHandle, to: PhysicalPosition<i32>) {
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        // Dragging reports every step on the way. Only the last one counts.
+        std::thread::sleep(Duration::from_millis(500));
+        let (Some(window), Some(app)) = (handle.get_webview_window("companion"), handle.try_state::<App>()) else { return };
+        let (Ok(now), Ok(size), Ok(engine)) = (window.outer_position(), window.outer_size(), app.engine()) else { return };
+        let mut companion = app.companion.lock().unwrap_or_else(|e| e.into_inner());
+        let ours = companion.put.is_some_and(|p| (p.x - now.x).abs() < 3 && (p.y - now.y).abs() < 3);
+        if now != to || ours || !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        companion.put = Some(now);
+        companion.screen = Some((now.x + size.width as i32 / 2, now.y + size.height as i32 / 2));
+        drop(companion);
+        let place = format!("{},{}", now.x + size.width as i32 / 2, now.y + size.height as i32);
+        if let Ok(config) = engine.change_config(serde_json::Map::from_iter([("companion_place".to_string(), json!(place))])) {
+            let _ = handle.emit("config", config);
+        }
+    });
+}
+
+fn pause(engine: &Engine, handle: &AppHandle, paused: bool) -> Result<(), String> {
+    let saved = engine.set_paused(paused).map(|_| ());
+    let _ = handle.emit("config", engine.config());
+    saved
+}
+
+/// Opens the command center. It is closed for real when not in use, which frees its memory.
+fn show(handle: &AppHandle) {
+    let front = |window: &WebviewWindow| {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    };
+    if let Some(window) = handle.get_webview_window("main") {
+        return front(&window);
+    }
+    let handle = handle.clone();
+    // On its own thread, because making a window waits for the thread this is called on.
+    std::thread::spawn(move || {
+        let config = handle.config().app.windows[0].clone();
+        match WebviewWindowBuilder::from_config(&handle, &config).and_then(|b| b.build()) {
+            Ok(window) => front(&window),
+            Err(e) => {
+                let _ = handle.emit("problem", format!("Windows would not open the command center: {e}"));
+            }
+        }
+    });
+}
+
+/// True while the owner is looking at the command center, which shows everything the companion would.
+fn at_dashboard(handle: &AppHandle) -> bool {
+    handle.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false))
+}
+
+fn main() {
+    tauri::Builder::default()
+        // A second launch brings the first window forward instead of opening the same database twice.
+        .plugin(tauri_plugin_single_instance::init(|handle, _, _| show(handle)))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            let folder = match std::env::var_os("JARVIS_DATA_DIR") {
+                Some(dir) => PathBuf::from(dir),
+                None => app.path().app_data_dir()?,
+            };
+            let handle = app.handle().clone();
+            let engine = Engine::open(&folder, Box::new(move |event| match event {
+                Event::Task(task) => {
+                    let _ = handle.emit("task", task);
+                }
+                Event::Due(todo) => {
+                    let _ = handle.emit("due", todo);
+                    // Needed because Windows can have notifications switched off, and then drops a pop-up without an error.
+                    show_companion(&handle, true, false);
+                    let shown = handle.notification().builder().title("JARVIS reminder").body(&todo.text).show();
+                    if let Err(e) = shown {
+                        let _ = handle.emit("problem", format!("Windows would not show a notification: {e}"));
+                    }
+                }
+                Event::Panel(what) => {
+                    let _ = handle.emit("panel", what);
+                }
+                Event::Recording(state) => {
+                    // Never record without a visible sign.
+                    if state.is_some() {
+                        show_companion(&handle, true, false);
+                    }
+                    let _ = handle.emit("recording", state);
+                }
+            }));
+            let registered = app.global_shortcut().on_shortcut(SHORTCUT, |handle, _, event| {
+                if event.state() == ShortcutState::Pressed {
+                    show(handle);
+                    let _ = handle.emit("focus", ());
+                }
+            });
+            // Hold to talk. The window comes up first, so the microphone is never on without a visible sign.
+            let talk = app.global_shortcut().on_shortcut(TALK_SHORTCUT, |handle, _, event| {
+                let down = event.state() == ShortcutState::Pressed;
+                if down && !at_dashboard(handle) {
+                    show_companion(handle, true, false);
+                }
+                let _ = handle.emit("talk", down);
+            });
+            let companion = app.global_shortcut().on_shortcut(COMPANION_SHORTCUT, |handle, _, event| {
+                if event.state() == ShortcutState::Pressed {
+                    let seen = handle.get_webview_window("companion").is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
+                    show_companion(handle, !seen, true);
+                    let _ = handle.emit("companion", !seen);
+                }
+            });
+            let taken = [(registered, "Ctrl+Alt+J"), (talk, "Ctrl+Alt+Space"), (companion, "Ctrl+Alt+H")];
+            let taken: Vec<_> = taken.iter().filter(|(r, _)| r.is_err()).map(|(_, keys)| *keys).collect();
+            let shortcut_problem = (!taken.is_empty())
+                .then(|| format!("{} is used by another program, so it won't reach JARVIS.", taken.join(" and ")));
+            app.manage(App { engine, shortcut_problem, companion: Mutex::default() });
+            WebviewWindowBuilder::new(app, "companion", WebviewUrl::App("index.html?companion".into()))
+                .title("JARVIS companion")
+                .inner_size(420.0, 80.0)
+                .transparent(true)
+                .decorations(false)
+                .shadow(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focusable(false)
+                .focused(false)
+                .visible(false)
+                .build()?;
+
+            let ask = MenuItem::with_id(app, "ask", "Ask JARVIS", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open the command center", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "pause", "Pause and cancel everything", true, None::<&str>)?;
+            let resume = MenuItem::with_id(app, "resume", "Resume", true, None::<&str>)?;
+            let exit = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().ok_or("The app icon is missing")?.clone())
+                .tooltip("JARVIS")
+                .menu(&Menu::with_items(app, &[&ask, &open, &stop, &resume, &exit])?)
+                .on_menu_event(|handle, event| match event.id().as_ref() {
+                    "open" => show(handle),
+                    "ask" => {
+                        show_companion(handle, true, true);
+                        let _ = handle.emit("companion", true);
+                    }
+                    "exit" => {
+                        // Finishes a recording and ends running work, so nothing is left half done.
+                        if let Ok(engine) = handle.state::<App>().engine() {
+                            engine.wind_down();
+                        }
+                        handle.exit(0)
+                    }
+                    id @ ("pause" | "resume") => {
+                        if let Ok(engine) = handle.state::<App>().engine() {
+                            if let Err(e) = pause(engine, handle, id == "pause") {
+                                let _ = handle.emit("problem", e);
+                                show(handle);
+                            }
+                        }
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            // The command center closes for real. The companion stays, so JARVIS keeps running in the tray.
+            WindowEvent::CloseRequested { api, .. } if window.label() == "companion" => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            WindowEvent::Moved(to) if window.label() == "companion" => companion_moved(window.app_handle(), *to),
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            boot, submit, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound,
+            live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot
+        ])
+        .run(tauri::generate_context!())
+        .expect("JARVIS could not start its window");
+}

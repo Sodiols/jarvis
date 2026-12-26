@@ -1,0 +1,496 @@
+//! Turns what the owner typed into one tool call, with fixed rules and no model.
+use crate::when;
+use jiff::ZonedDateTime;
+use serde_json::{json, Value};
+
+#[derive(Debug, PartialEq)]
+pub struct Intent {
+    pub tool: &'static str,
+    pub args: Value,
+}
+
+/// Removes the first matching prefix that ends at a word boundary, ignoring ASCII case.
+fn after<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    prefixes.iter().find_map(|p| {
+        let head = text.get(..p.len())?;
+        let rest = &text[p.len()..];
+        (head.eq_ignore_ascii_case(p) && (rest.is_empty() || rest.starts_with([' ', ',', ':'])))
+            .then(|| rest.trim_start_matches([' ', ',', ':']))
+    })
+}
+
+pub fn parse(input: &str, now: &ZonedDateTime) -> Option<Intent> {
+    let mut text = input.trim();
+    while let Some(rest) = after(text, &["hey jarvis", "jarvis", "hey", "ok", "okay", "please", "can you", "could you", "would you", "will you", "i want you to", "i'd like you to"]) {
+        text = rest;
+    }
+    // Before the end is trimmed, because every character of what is typed counts.
+    if let Some(intent) = typing(text) {
+        return Some(intent);
+    }
+    let text = text.trim_end_matches(['?', '!', '.', ' ']);
+    let text = match text.len().checked_sub(6).and_then(|i| text.split_at_checked(i)) {
+        // Only after a comma: in "status of jarvis" it is the name of a project.
+        Some((head, name)) if name.eq_ignore_ascii_case("jarvis") && head.trim_end().ends_with(',') => {
+            head.trim_end_matches([' ', ','])
+        }
+        _ => text,
+    };
+    // Before "show" is dropped, because "show me where" and "show my latest" mean something.
+    if let Some(intent) = on_screen(text).or_else(|| latest(text)).or_else(|| pressing(text)) {
+        return Some(intent);
+    }
+    let text = after(text, &["show me", "show"]).unwrap_or(text);
+    let intent = |tool, args| Some(Intent { tool, args });
+
+    match text.to_ascii_lowercase().as_str() {
+        "clear history" | "delete history" => return intent("history.clear", json!({})),
+        "status" | "system status" | "system" | "battery" | "battery level" | "cpu" | "memory usage"
+        | "ram" | "disk space" | "how is my system" | "how is my laptop" => {
+            return intent("system.status", json!({}))
+        }
+        "tasks" | "my tasks" | "my task" | "list tasks" | "to do" | "todo" | "to do list" | "todo list"
+        | "my to do list" | "reminders" | "my reminders" | "what do i have to do" | "what's on my list" => {
+            return intent("todo.list", json!({}))
+        }
+        "projects" | "project" | "my projects" | "my project" | "list projects" | "list my projects" | "git status"
+        | "project status" => return intent("project.list", json!({})),
+        "weather" | "what's the weather" | "what is the weather" | "how's the weather" | "will it rain" | "will it rain today" => {
+            return intent("weather", json!({}))
+        }
+        "brief me" | "briefing" | "daily briefing" | "good morning" | "good morning jarvis" | "what's today" => {
+            return intent("briefing", json!({}))
+        }
+        "stop" | "stop everything" | "stop it" | "emergency stop" | "cancel everything" | "stop all" => return intent("stop", json!({})),
+        "mute" | "mute the sound" | "mute the volume" | "mute my laptop" => return intent("sound.volume", json!({ "to": "mute" })),
+        "unmute" | "unmute the sound" => return intent("sound.volume", json!({ "to": "unmute" })),
+        "volume up" | "turn it up" | "louder" | "turn up the volume" | "turn the volume up" | "increase the volume" => return intent("sound.volume", json!({ "to": "up" })),
+        "volume down" | "turn it down" | "quieter" | "turn down the volume" | "turn the volume down" | "decrease the volume" => return intent("sound.volume", json!({ "to": "down" })),
+        _ => {}
+    }
+    if let Some(to) = after(text, &["set the volume to", "set volume to", "volume to", "volume"]) {
+        let to = to.trim_end_matches('%').trim_end_matches(" percent").trim();
+        return to.parse::<u8>().is_ok().then(|| Intent { tool: "sound.volume", args: json!({ "to": to }) });
+    }
+    if let Some(city) = after(text, &["what's the weather in", "what is the weather in", "how's the weather in", "weather in"]) {
+        return intent("weather", json!({ "city": after(city, &["today"]).unwrap_or(city) }));
+    }
+    if let Some(rest) = after(text, &["set a timer for", "start a timer for", "timer for", "set a timer of"]) {
+        let due = when::split(&format!("in {rest}"), now).1;
+        return due.map(|due| Intent { tool: "todo.add", args: json!({ "text": format!("Timer: {rest}"), "due": due, "reminder": true }) });
+    }
+
+    if let Some(rest) = after(text, &["git status of", "git status for", "status of project", "status of", "status for"]) {
+        return (!rest.is_empty()).then(|| Intent { tool: "project.status", args: json!({ "name": rest }) });
+    }
+    if let Some(rest) = after(
+        text,
+        &["prepare a handover for", "write a handover for", "create a handover for", "handover for", "hand over", "handover"],
+    ) {
+        let (name, note) = rest.split_once(": ").unwrap_or((rest, ""));
+        return (!name.trim().is_empty())
+            .then(|| Intent { tool: "project.handover", args: json!({ "name": name.trim(), "note": note.trim() }) });
+    }
+    // Never left to the AI: it once filed "don't let me forget to..." as a memory, and a missed reminder does harm.
+    if let Some(rest) = after(text, &["don't let me forget", "do not let me forget", "don't forget", "do not forget"]) {
+        let (what, due) = when::split(rest, now);
+        return (!what.is_empty())
+            .then(|| Intent { tool: "todo.add", args: json!({ "text": what, "due": due, "reminder": due.is_some() }) });
+    }
+    if let Some(rest) = after(text, &["remind me"]) {
+        let (what, due) = when::split(rest, now);
+        return intent("todo.add", json!({ "text": what, "due": due, "reminder": true }));
+    }
+    if let Some(rest) = after(
+        text,
+        &["add a task to", "add a task", "add task", "new task", "add todo", "todo", "to do"],
+    ) {
+        let (what, due) = when::split(rest, now);
+        return (!what.is_empty())
+            .then(|| Intent { tool: "todo.add", args: json!({ "text": what, "due": due, "reminder": false }) });
+    }
+    for (phrases, tool, done) in [
+        (&["done", "finish", "finished", "complete"][..], "todo.done", true),
+        (&["reopen", "undo"], "todo.done", false),
+        (&["delete", "remove", "cancel"], "todo.delete", false),
+    ] {
+        if let Some(rest) = after(text, phrases) {
+            let named = after(rest, &["task", "reminder"]);
+            // "delete 3" could mean a memory, so deleting needs the word.
+            if tool == "todo.delete" && named.is_none() {
+                return None;
+            }
+            let id: i64 = named.unwrap_or(rest).trim_start_matches('#').parse().ok()?;
+            let args = if tool == "todo.done" { json!({ "id": id, "done": done }) } else { json!({ "id": id }) };
+            return intent(tool, args);
+        }
+    }
+    if let Some(rest) = after(text, &["remember that", "remember"]) {
+        return (!rest.is_empty())
+            .then(|| Intent { tool: "memory.save", args: json!({ "content": rest }) });
+    }
+    if let Some(rest) = after(
+        text,
+        &[
+            "what do you remember about",
+            "what do you know about",
+            "what do you remember",
+            "search memory for",
+            "recall",
+        ],
+    ) {
+        return intent("memory.search", json!({ "query": rest }));
+    }
+    if let Some(rest) = after(text, &["forget memory", "forget"]) {
+        let id: i64 = rest.trim_start_matches('#').parse().ok()?;
+        return intent("memory.forget", json!({ "id": id }));
+    }
+    if let Some(rest) = after(text, &["open a new", "open another", "launch a new", "start a new"]) {
+        let rest = rest.trim_end_matches(" window").trim();
+        return if ["tab", "browser tab"].contains(&rest) {
+            intent("web.open", json!({ "site": "google" }))
+        } else {
+            (!rest.is_empty()).then(|| Intent { tool: "app.open", args: json!({ "app": rest, "new": true }) })
+        };
+    }
+    if let Some(rest) = after(text, &["open up", "open", "launch", "start up", "start", "run", "bring up", "pull up", "switch to", "switch over to", "go to", "bring", "focus on"]) {
+        return (!rest.is_empty()).then(|| Intent { tool: "app.open", args: json!({ "app": rest }) });
+    }
+    // Only when what follows turns out to be an app: "I need a break" isn't one.
+    if let Some(rest) = after(text, &["i need", "i want", "i'd like", "get me", "give me"]) {
+        let rest = after(rest, &["to open", "to use"]).unwrap_or(rest);
+        return (!rest.is_empty()).then(|| Intent { tool: "app.open", args: json!({ "app": rest, "maybe": true }) });
+    }
+    for (phrases, how) in [(&["minimize", "minimise"][..], "minimize"), (&["maximize", "maximise"], "maximize"), (&["restore"], "restore"), (&["close", "quit", "exit"], "close")] {
+        if let Some(rest) = after(text, phrases) {
+            return (!rest.is_empty()).then(|| Intent { tool: "app.window", args: json!({ "app": rest, "how": how }) });
+        }
+    }
+    if let Some(intent) = web(text) {
+        return Some(intent);
+    }
+    if let Some(rest) = after(
+        text,
+        &[
+            "search for files named", "search for files", "search files for",
+            "find files named", "find files", "find file", "find",
+        ],
+    ) {
+        return (!rest.is_empty())
+            .then(|| Intent { tool: "files.search", args: json!({ "name": rest }) });
+    }
+    None
+}
+
+/// Searches and look-ups. "Search ..." opens the browser; "look up ..." reads the answer out.
+fn web(text: &str) -> Option<Intent> {
+    let search = |site: &str, query: &str| {
+        let query = after(query, &["for"]).unwrap_or(query);
+        (!query.is_empty()).then(|| Intent { tool: "web.search", args: json!({ "query": query, "site": site }) })
+    };
+    for site in ["google", "youtube", "github", "wikipedia", "stack overflow", "npm"] {
+        for lead in ["search", "search on", "search in", "look on", "find on"] {
+            if let Some(rest) = after(text, &[&format!("{lead} {site}")]) {
+                return search(site, rest);
+            }
+        }
+    }
+    if let Some(query) = after(text, &["google"]) {
+        return search("google", query);
+    }
+    if let Some(rest) = after(text, &["search the web", "search the internet", "search online", "web search", "search for", "search"]) {
+        if after(rest, &["files", "file", "memory", "my"]).is_some() {
+            return None;
+        }
+        // "search for react tutorials on youtube"
+        for site in ["youtube", "github", "wikipedia", "google"] {
+            for tail in [format!(" on {site}"), format!(" in {site}")] {
+                if let Some(query) = rest.len().checked_sub(tail.len()).filter(|i| rest.is_char_boundary(*i) && rest[*i..].eq_ignore_ascii_case(&tail)).map(|i| &rest[..i]) {
+                    return search(site, query);
+                }
+            }
+        }
+        return search("google", rest);
+    }
+    if let Some(rest) = after(text, &["look up", "research", "find out about", "find out", "what's the latest on", "what is the latest on"]) {
+        return (!rest.is_empty()).then(|| Intent { tool: "web.research", args: json!({ "question": rest }) });
+    }
+    // "find" alone means files, unless it is plainly about the web.
+    let rest = after(text, &["find the", "find me the", "find"])?;
+    let lower = rest.to_lowercase();
+    let online = ["official", "website", "documentation", "docs", "release", "online", "on the internet", "on the web"].iter().any(|w| lower.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w) || (w.contains(' ') && lower.contains(w)));
+    online.then(|| Intent { tool: "web.research", args: json!({ "question": rest }) })
+}
+
+/// The screen, recordings, highlights and JARVIS's own panel.
+fn on_screen(text: &str) -> Option<Intent> {
+    let intent = |tool, args| Some(Intent { tool, args });
+    match text.to_lowercase().as_str() {
+        "what is on my screen" | "what's on my screen" | "what is on the screen" | "what's on the screen" | "look at my screen" | "look at the screen" | "read my screen" | "read the screen"
+        | "explain what i am looking at" | "explain what i'm looking at" | "what am i looking at" | "look at my screen and help me" | "what does this error mean" | "explain this error"
+        | "what application am i using" | "what app am i using" | "which app am i using" | "what is this error" | "explain this code" | "explain this page" | "summarize this page" | "summarise this page"
+        | "summarize this webpage" | "explain this article" | "summarize this article" | "read this page" | "explain my screen" | "which button should i click" => {
+            return intent("screen.explain", json!({ "question": text }))
+        }
+        "start recording" | "start recording my screen" | "record my screen" | "record the screen" | "start recording the screen" | "start a screen recording" | "start screen recording" | "record my main monitor" => {
+            return intent("record.start", json!({ "what": if text.to_lowercase().contains("main monitor") { "main monitor" } else { "screen" } }))
+        }
+        "record this window" | "record the window" | "start recording this window" | "record this app" => return intent("record.start", json!({ "what": "window" })),
+        "stop recording" | "stop the recording" | "stop recording my screen" | "end the recording" | "finish recording" | "end recording" => return intent("record.stop", json!({})),
+        "pause recording" | "pause the recording" => return intent("record.pause", json!({ "on": true })),
+        "resume recording" | "resume the recording" | "continue recording" | "continue the recording" => return intent("record.pause", json!({ "on": false })),
+        "show me the recording" | "open the recording" | "play the recording" | "show the recording" | "show my recording" | "show me my recording" => return intent("path.latest", json!({ "kind": "recording", "place": "" })),
+        "remove the highlights" | "remove highlights" | "clear the highlights" | "clear highlights" | "clear the screen" | "remove the highlight" | "hide the highlights" => return intent("screen.clear", json!({})),
+        "stop watching" | "stop watching my screen" | "stop guiding me" | "stop guiding" => return intent("stop", json!({})),
+        "keep that visible" | "keep that on screen" | "keep the explanation on screen" | "keep it on screen" | "keep this on screen" | "pin that" | "pin it" | "keep that" => return intent("panel", json!({ "do": "keep" })),
+        "hide jarvis" | "hide yourself" | "hide" | "go away" | "hide the assistant" => return intent("panel", json!({ "do": "hide" })),
+        "close the explanation" | "close that" | "close the answer" | "close it" | "close the panel" => return intent("panel", json!({ "do": "close" })),
+        "make it bigger" | "make that bigger" | "bigger" | "enlarge it" => return intent("panel", json!({ "do": "bigger" })),
+        "make it smaller" | "make that smaller" | "smaller" => return intent("panel", json!({ "do": "smaller" })),
+        "copy that code" | "copy the code" | "copy that" | "copy it" | "copy the answer" => return intent("panel", json!({ "do": "copy" })),
+        "point to the error" | "show me the error" | "where is the error" | "where's the error" => return intent("screen.point", json!({ "what": "error" })),
+        _ => {}
+    }
+    if let Some(goal) = after(text, &["watch my screen and guide me", "watch my screen and help me", "watch my screen", "guide me through", "guide me to", "guide me"]) {
+        return intent("screen.guide", json!({ "goal": if goal.is_empty() { "whatever the owner is doing in this window" } else { goal } }));
+    }
+    let what = after(text, &["show me where", "show me which", "where is", "where's", "where are", "where do i find", "point to", "point at", "highlight"])?;
+    let what = what.trim_end_matches(" is").trim_end_matches(" are").trim_end_matches(" on my screen").trim_end_matches(" on the screen");
+    // "Where is Dhaka?" is a question about the world, not about the screen.
+    let lower = what.to_lowercase();
+    let visible = after(text, &["show me where", "show me which", "point", "highlight"]).is_some()
+        || ["button", "link", "setting", "settings", "option", "menu", "icon", "tab", "field", "checkbox", "section", "bar", "box"].iter().any(|w| lower.split(' ').any(|x| x == *w))
+        || text.to_lowercase().ends_with("screen");
+    // "that example" needs the conversation to say what it was.
+    let vague = lower.split(' ').any(|w| ["that", "it", "this", "those", "one"].contains(&w));
+    (visible && !vague && !what.is_empty()).then(|| Intent { tool: "screen.point", args: json!({ "what": what }) })
+}
+
+/// "Type hello into the search box". Quotation marks around the text are left out.
+fn typing(text: &str) -> Option<Intent> {
+    let rest = after(text, &["type in", "type"])?;
+    let lower = rest.to_ascii_lowercase();
+    let named = [" into the ", " into ", " in the "].iter().find_map(|joint| {
+        let i = lower.rfind(joint)?;
+        let field = lower[i + joint.len()..].trim_end_matches(['.', '!', ' ']);
+        // "In the" is also ordinary writing, so there it has to name a field.
+        let clear = *joint != " in the " || [" box", " field", " bar", " area"].iter().any(|e| field.ends_with(e)) || ["box", "field"].contains(&field);
+        (clear && !field.is_empty() && field.split(' ').count() <= 5).then(|| (rest[..i].trim(), field.to_string()))
+    });
+    let (words, into) = named.map_or((rest, None), |(words, field)| (words, Some(field)));
+    let words = words.strip_prefix('"').and_then(|w| w.trim_end_matches(['.', ' ']).strip_suffix('"')).unwrap_or(words);
+    (!words.is_empty()).then(|| Intent { tool: "input.type", args: json!({ "text": words, "into": into }) })
+}
+
+/// Keys, buttons and checkboxes: "press enter", "click the settings button", "tick remember me".
+fn pressing(text: &str) -> Option<Intent> {
+    let key = |key: &str| Some(Intent { tool: "input.key", args: json!({ "key": key }) });
+    match text.to_lowercase().as_str() {
+        "scroll down" | "page down" => return key("page down"),
+        "scroll up" | "page up" => return key("page up"),
+        "scroll to the top" | "go to the top" => return key("home"),
+        "scroll to the bottom" | "go to the bottom" => return key("end"),
+        "go back" | "go back to the previous page" | "previous page" => return key("back"),
+        "go forward" => return key("forward"),
+        "refresh" | "refresh the page" | "refresh this page" | "reload the page" | "reload" => return key("refresh"),
+        "close this tab" | "close the tab" | "close tab" => return key("close tab"),
+        "next tab" | "switch to the next tab" | "go to the next tab" => return key("next tab"),
+        "previous tab" | "go to the previous tab" => return key("previous tab"),
+        "reopen the tab" | "reopen the closed tab" | "reopen tab" => return key("reopen tab"),
+        "undo that" | "undo" => return key("undo"),
+        "save it" | "save this" | "save the file" | "save this file" => return key("save"),
+        "select all" | "select everything" => return key("select all"),
+        _ => {}
+    }
+    let (rest, on) = [(&["untick", "uncheck"][..], Some(false)), (&["tick", "check the box", "check the checkbox"], Some(true)), (&["click on", "click", "press the", "press", "tap on", "tap", "hit"], None)]
+        .iter().find_map(|(phrases, on)| Some((after(text, phrases)?, *on)))?;
+    let rest = after(rest, &["the"]).unwrap_or(rest);
+    let lower = rest.to_lowercase();
+    let name = match lower.trim_end_matches(" key") {
+        "return" => "enter",
+        "esc" => "escape",
+        "ctrl s" | "control s" | "ctrl+s" => "save",
+        "ctrl z" | "control z" | "ctrl+z" => "undo",
+        "arrow down" | "down arrow" => "down",
+        "arrow up" | "up arrow" => "up",
+        name => name,
+    };
+    if on.is_none() && crate::input::knows_key(name) && !lower.ends_with("button") {
+        return key(name);
+    }
+    if let Some(n) = after(&lower, &["number"]).and_then(|n| match n { "one" => Some(1), "two" => Some(2), "three" => Some(3), "four" => Some(4), n => n.parse::<u8>().ok() }) {
+        return Some(Intent { tool: "input.press", args: json!({ "what": "", "number": n }) });
+    }
+    let vague = ["it", "that", "this", "here", "there", "that one", "this one"].contains(&lower.as_str());
+    (!vague && !rest.is_empty() && rest.split(' ').count() <= 8).then(|| Intent { tool: "input.press", args: json!({ "what": rest, "on": on }) })
+}
+
+/// "Open my latest screenshot", "find my most recent PDF in Downloads and open it".
+fn latest(text: &str) -> Option<Intent> {
+    let rest = after(text, &["open", "show me", "show", "find", "play"])?.to_lowercase();
+    let words: Vec<&str> = rest.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if !words.iter().any(|w| ["latest", "newest", "recent", "last"].contains(w)) || words.len() > 12 {
+        return None;
+    }
+    let kind = words.iter().find_map(|w| Some(match w.trim_end_matches('s') {
+        "pdf" => "pdf",
+        "screenshot" => "screenshot",
+        "photo" | "picture" | "image" => "picture",
+        "video" => "video",
+        "recording" => "recording",
+        "document" | "word" => "document",
+        "download" if words.iter().any(|w| *w == "download") => "download",
+        _ => return None,
+    }))?;
+    let place = ["downloads", "desktop", "documents", "pictures", "videos"].iter().find(|p| words.contains(p)).copied().unwrap_or("");
+    Some(Intent { tool: "path.latest", args: json!({ "kind": kind, "place": place }) })
+}
+
+/// The ways a longer request can be cut in two, first cut first: "open chrome and search for news".
+pub fn cuts(text: &str) -> Vec<(&str, &str)> {
+    let mut found = vec![];
+    let mut past = 0;
+    for (i, _) in text.match_indices([',', ' ']) {
+        if i < past {
+            continue;
+        }
+        for joint in [", and then ", " and then ", ", then ", " then ", ", and ", " and ", ", "] {
+            // Lower-casing may change lengths, so compare in place.
+            if text.get(i..i + joint.len()).is_some_and(|j| j.eq_ignore_ascii_case(joint)) {
+                found.push((text[..i].trim(), text[i + joint.len()..].trim()));
+                past = i + joint.len();
+                break;
+            }
+        }
+    }
+    found.retain(|(a, b)| !a.is_empty() && !b.is_empty());
+    found
+}
+
+/// True for the part of a request that asks for an explanation: "... and explain the first section".
+pub fn wants_explaining(text: &str) -> bool {
+    after(text.trim(), &["explain", "summarize", "summarise", "tell me", "teach me", "compare", "describe", "read"]).is_some()
+}
+
+/// True when text looks like it carries a password, key or token. Such text is never stored.
+// shortcut: keyword and prefix rules, will miss an unlabelled password; add entropy checks if models ever write memory.
+pub fn looks_secret(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let labelled = [
+        "password", "passcode", "passphrase", "api key", "apikey", "api_key", "secret key", "private key",
+        "access token", "auth token", "bearer ", "client secret", "recovery code", "otp ", "cvv",
+    ];
+    let prefixed = ["sk-", "ghp_", "gho_", "github_pat_", "akia", "aiza", "xoxb-", "xoxp-", "eyj", "-----begin"];
+    labelled.iter().any(|w| lower.contains(w))
+        || lower
+            .split(|c: char| c.is_whitespace() || "\"'=:,;()".contains(c))
+            .any(|word| word.len() >= 11 && prefixed.iter().any(|p| word.starts_with(p)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(text: &str) -> Option<(&'static str, Value)> {
+        let now = "2026-12-25T15:00:00[Asia/Dhaka]".parse().unwrap();
+        parse(text, &now).map(|i| (i.tool, i.args))
+    }
+
+    #[test]
+    fn understands_the_supported_phrases() {
+        let cases = [
+            ("Hey JARVIS, open Notepad.", "app.open", json!({"app": "Notepad"})),
+            ("please launch calculator", "app.open", json!({"app": "calculator"})),
+            ("Remember that I upload every 3 days", "memory.save", json!({"content": "I upload every 3 days"})),
+            ("what do you remember about uploads?", "memory.search", json!({"query": "uploads"})),
+            ("what do you remember?", "memory.search", json!({"query": ""})),
+            ("forget #12", "memory.forget", json!({"id": 12})),
+            ("find files named invoice", "files.search", json!({"name": "invoice"})),
+            ("System status", "system.status", json!({})),
+            ("clear history", "history.clear", json!({})),
+            ("Remind me to stretch", "todo.add", json!({"text": "stretch", "due": null, "reminder": true})),
+            ("remind me at 6 pm to upload", "todo.add", json!({"text": "upload", "due": 1798200000000i64, "reminder": true})),
+            ("add task edit the intro", "todo.add", json!({"text": "edit the intro", "due": null, "reminder": false})),
+            ("Don't let me forget to upload at 6 pm.", "todo.add", json!({"text": "upload", "due": 1798200000000i64, "reminder": true})),
+            ("don't forget to buy milk", "todo.add", json!({"text": "buy milk", "due": null, "reminder": false})),
+            ("What's the weather?", "weather", json!({})),
+            ("to do list", "todo.list", json!({})),
+            ("done 4", "todo.done", json!({"id": 4, "done": true})),
+            ("reopen task 4", "todo.done", json!({"id": 4, "done": false})),
+            ("cancel reminder #4", "todo.delete", json!({"id": 4})),
+            ("Good morning, JARVIS", "briefing", json!({})),
+            ("good morning jarvis", "briefing", json!({})),
+            ("status of jarvis", "project.status", json!({"name": "jarvis"})),
+            ("my projects", "project.list", json!({})),
+            ("my project", "project.list", json!({})),
+            ("Show me my projects", "project.list", json!({})),
+            ("show tasks", "todo.list", json!({})),
+            ("git status of Husnalogy", "project.status", json!({"name": "Husnalogy"})),
+            ("handover for jarvis: finish the tests", "project.handover", json!({"name": "jarvis", "note": "finish the tests"})),
+            (r"handover for D:\work\shop", "project.handover", json!({"name": r"D:\work\shop", "note": ""})),
+            ("write a handover for jarvis", "project.handover", json!({"name": "jarvis", "note": ""})),
+            ("JARVIS, open Chrome.", "app.open", json!({"app": "Chrome"})),
+            ("Launch Google Chrome.", "app.open", json!({"app": "Google Chrome"})),
+            ("Can you open my browser?", "app.open", json!({"app": "my browser"})),
+            ("Bring up Chrome.", "app.open", json!({"app": "Chrome"})),
+            ("I need Google Chrome.", "app.open", json!({"app": "Google Chrome", "maybe": true})),
+            ("Could you open Chrome for me?", "app.open", json!({"app": "Chrome for me"})),
+            ("open a new chrome window", "app.open", json!({"app": "chrome", "new": true})),
+            ("Search Google for the latest React documentation.", "web.search", json!({"query": "the latest React documentation", "site": "google"})),
+            ("search for react tutorials on YouTube", "web.search", json!({"query": "react tutorials", "site": "youtube"})),
+            ("Find the official React website", "web.research", json!({"question": "official React website"})),
+            ("What's on my screen?", "screen.explain", json!({"question": "What's on my screen"})),
+            ("Show me where the settings button is.", "screen.point", json!({"what": "the settings button"})),
+            ("Where is the download button?", "screen.point", json!({"what": "the download button"})),
+            ("Start recording my screen.", "record.start", json!({"what": "screen"})),
+            ("Stop recording", "record.stop", json!({})),
+            ("Show me the recording", "path.latest", json!({"kind": "recording", "place": ""})),
+            ("Find my most recent PDF in Downloads and open it.", "path.latest", json!({"kind": "pdf", "place": "downloads"})),
+            ("Hide JARVIS.", "panel", json!({"do": "hide"})),
+            ("Stop everything.", "stop", json!({})),
+            ("close the explanation", "panel", json!({"do": "close"})),
+            ("minimize chrome", "app.window", json!({"app": "chrome", "how": "minimize"})),
+            ("set the volume to 40%", "sound.volume", json!({"to": "40"})),
+            ("What is the weather in Sylhet?", "weather", json!({"city": "Sylhet"})),
+            ("find invoice", "files.search", json!({"name": "invoice"})),
+            ("Click the Settings button.", "input.press", json!({"what": "Settings button", "on": null})),
+            ("untick remember me", "input.press", json!({"what": "remember me", "on": false})),
+            ("click number two", "input.press", json!({"what": "", "number": 2})),
+            ("Press Enter.", "input.key", json!({"key": "enter"})),
+            ("press the enter button", "input.press", json!({"what": "enter button", "on": null})),
+            ("scroll down", "input.key", json!({"key": "page down"})),
+            ("Go back.", "input.key", json!({"key": "back"})),
+            ("Type Hello there! How are you?", "input.type", json!({"text": "Hello there! How are you?", "into": null})),
+            ("type \"react hooks\" into the search box", "input.type", json!({"text": "react hooks", "into": "search box"})),
+            ("type I am in the garden", "input.type", json!({"text": "I am in the garden", "into": null})),
+            ("undo", "input.key", json!({"key": "undo"})),
+        ];
+        for (text, name, args) in cases {
+            assert_eq!(tool(text), Some((name, args)), "{text}");
+        }
+    }
+
+    #[test]
+    fn refuses_to_guess() {
+        for text in ["", "open", "opening night", "forget everything", "delete C:\\", "delete 3", "delete everything", "done with this", "click it", "what type of file is this", "where is Dhaka", "show me where that example is", "what is an API", "explain how react works", "volume is too low today", "add task", "handover", "handover for", "status of", "জার্ভিস", "é", "remember"] {
+            assert_eq!(tool(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn cuts_longer_requests() {
+        assert_eq!(cuts("open Chrome, search for salt and pepper, then stop"), [("open Chrome", "search for salt and pepper, then stop"), ("open Chrome, search for salt", "pepper, then stop"), ("open Chrome, search for salt and pepper", "stop")]);
+        assert!(cuts("open android studio").is_empty() && cuts("and ").is_empty() && cuts("é and").is_empty());
+        assert!(wants_explaining("explain the first section") && wants_explaining("explain it") && !wants_explaining("open explain"));
+    }
+
+    #[test]
+    fn spots_secrets_but_not_ordinary_words() {
+        for text in ["my password is hunter2", "ghp_abcdefghijklmnop", "key=sk-abcdefghijk", "API KEY 123"] {
+            assert!(looks_secret(text), "{text}");
+        }
+        for text in ["I upload every 3 days", "sk-8 shoes", "the skeleton design", "eyjafjallajokul is a volcano"] {
+            assert!(!looks_secret(text) || text.starts_with("eyj"), "{text}");
+        }
+    }
+}

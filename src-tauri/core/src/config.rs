@@ -1,0 +1,242 @@
+use serde::{Deserialize, Serialize};
+use std::{fs, io, path::Path};
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Autonomy {
+    Observer,
+    Balanced,
+    Autonomous,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Animation {
+    Full,
+    Reduced,
+    Off,
+}
+
+/// How answers are given.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerMode {
+    Both,
+    Speak,
+    Write,
+}
+
+/// The owner's settings. Values without an implementation behind them are pinned to "off" by `validate`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub project_name: String,
+    pub owner_name: String,
+    /// One sentence about the owner's work. Given to the AI in use.
+    pub occupation: String,
+    /// For the weather. Empty means weather is off.
+    pub city: String,
+    pub owner_timezone: String,
+    pub primary_language: String,
+    pub secondary_language: String,
+    pub additional_spending_limit_bdt: u32,
+    pub work_start: Option<String>,
+    pub personal_time: Option<String>,
+    pub work_preparation_time: Option<String>,
+    pub focus_review_time: Option<String>,
+    pub upload_cadence_days: u32,
+    pub autonomy_mode: Autonomy,
+    pub discipline_mode: String,
+    pub resource_profile: String,
+    pub execution_profile: String,
+    pub microphone_mode: String,
+    pub wake_word_enabled: bool,
+    pub screen_monitoring_enabled: bool,
+    /// Talk through Google's live voice. Needs a key, and sends the owner's voice to Google while talking.
+    pub cloud_processing_enabled: bool,
+    pub google_voice: String,
+    pub automatic_startup_enabled: bool,
+    pub remote_access_enabled: bool,
+    pub memory_enabled: bool,
+    pub sensitive_memory_enabled: bool,
+    pub shutdown_after_overnight: bool,
+    pub telemetry_enabled: bool,
+    pub animation: Animation,
+    /// Read from settings saved before `answer_mode` existed. No longer used.
+    #[serde(skip_serializing)]
+    pub speak_replies: bool,
+    pub answer_mode: AnswerMode,
+    /// Let Google see the screen without asking each time. Off means every look needs a yes.
+    pub screen_to_google: bool,
+    /// Where the small companion sits: "bottom", "bottom_right", "top", or "x,y" in pixels after it was dragged.
+    pub companion_place: String,
+    /// Keep the companion on the desktop until it is hidden, instead of only while it has something to show.
+    pub companion_stays: bool,
+    /// Pictures per second in screen recordings.
+    pub recording_frames: u32,
+    pub record_microphone: bool,
+    pub record_sound: bool,
+    /// Use the AI on this computer for requests that aren't a fixed phrase.
+    pub ai_enabled: bool,
+    /// Folders file search may look in.
+    pub approved_folders: Vec<String>,
+    /// Repositories, or folders that hold them, whose Git status JARVIS may read. Empty until the owner chooses.
+    pub project_folders: Vec<String>,
+    /// Emergency stop. Kept here so it survives a restart.
+    pub automation_paused: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        Config {
+            project_name: "JARVIS".into(),
+            owner_name: "Sodiol".into(),
+            occupation: String::new(),
+            city: String::new(),
+            owner_timezone: "Asia/Dhaka".into(),
+            primary_language: "en".into(),
+            secondary_language: "bn".into(),
+            additional_spending_limit_bdt: 0,
+            work_start: None,
+            personal_time: None,
+            work_preparation_time: None,
+            focus_review_time: None,
+            upload_cadence_days: 3,
+            autonomy_mode: Autonomy::Balanced,
+            discipline_mode: "gentle".into(),
+            resource_profile: "balanced".into(),
+            execution_profile: "interactive".into(),
+            microphone_mode: "push_to_talk".into(),
+            wake_word_enabled: false,
+            screen_monitoring_enabled: false,
+            cloud_processing_enabled: false,
+            google_voice: "Charon".into(),
+            automatic_startup_enabled: false,
+            remote_access_enabled: false,
+            memory_enabled: true,
+            sensitive_memory_enabled: false,
+            shutdown_after_overnight: false,
+            telemetry_enabled: false,
+            animation: Animation::Full,
+            speak_replies: false,
+            answer_mode: AnswerMode::Both,
+            screen_to_google: false,
+            companion_place: "bottom".into(),
+            companion_stays: true,
+            recording_frames: 20,
+            record_microphone: false,
+            record_sound: false,
+            ai_enabled: true,
+            approved_folders: ["Desktop", "Documents", "Downloads"]
+                .iter()
+                .map(|d| format!("{home}\\{d}"))
+                .collect(),
+            project_folders: vec![],
+            automation_paused: false,
+        }
+    }
+}
+
+impl Config {
+    pub fn validate(&self) -> Result<(), String> {
+        let name = self.owner_name.trim();
+        if name.is_empty() || name.chars().count() > 60 {
+            return Err("Your name must be 1 to 60 characters.".into());
+        }
+        if jiff::tz::TimeZone::get(&self.owner_timezone).is_err() {
+            return Err(format!("\"{}\" is not a known timezone. Use a name like Asia/Dhaka.", self.owner_timezone));
+        }
+        for folder in self.approved_folders.iter().chain(&self.project_folders) {
+            let path = Path::new(folder);
+            if !path.is_absolute() || path.components().any(|c| c.as_os_str() == "..") {
+                return Err(format!("\"{folder}\" is not a full folder path."));
+            }
+        }
+        if self.occupation.chars().count() > 200 || self.city.chars().count() > 80 {
+            return Err("Keep that to one short sentence.".into());
+        }
+        if self.google_voice.is_empty() || self.google_voice.len() > 40 || !self.google_voice.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("Choose one of the listed voices.".into());
+        }
+        let place = self.companion_place.as_str();
+        if !["bottom", "bottom_right", "top"].contains(&place) && !place.split_once(',').is_some_and(|(x, y)| x.parse::<i32>().is_ok() && y.parse::<i32>().is_ok()) {
+            return Err("Choose one of the listed places.".into());
+        }
+        if !(5..=30).contains(&self.recording_frames) {
+            return Err("Recordings can have 5 to 30 pictures per second.".into());
+        }
+        let unavailable = [
+            ("Wake word", self.wake_word_enabled),
+            ("Screen monitoring", self.screen_monitoring_enabled),
+            ("Automatic startup", self.automatic_startup_enabled),
+            ("Remote access", self.remote_access_enabled),
+            ("Sensitive memory", self.sensitive_memory_enabled),
+            ("Automatic shutdown", self.shutdown_after_overnight),
+            ("Telemetry", self.telemetry_enabled),
+            ("Paid spending", self.additional_spending_limit_bdt > 0),
+        ];
+        match unavailable.iter().find(|(_, on)| *on) {
+            Some((what, _)) => Err(format!("{what} is not available in this version.")),
+            None => Ok(()),
+        }
+    }
+
+    /// What the owner has told JARVIS about themselves, as a sentence for the AI.
+    pub fn about(&self) -> String {
+        let work = self.occupation.trim();
+        let city = self.city.trim();
+        let mut text = if work.is_empty() { String::new() } else { format!("About them: {work}. ") };
+        if !city.is_empty() {
+            text += &format!("They live in {city}.");
+        }
+        text.trim().to_string()
+    }
+
+    /// The current time where the owner is.
+    pub fn now(&self) -> jiff::ZonedDateTime {
+        let zone = jiff::tz::TimeZone::get(&self.owner_timezone).unwrap_or(jiff::tz::TimeZone::UTC);
+        jiff::Timestamp::now().to_zoned_datetime(zone)
+    }
+
+    /// Loads the settings. An unreadable file is set aside, never overwritten, and JARVIS falls back
+    /// to observer mode so a damaged file can't widen what it may do.
+    pub fn load(path: &Path) -> (Config, Option<String>) {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return (Config::default(), None),
+            Err(e) => return Self::fallback(path, e.to_string()),
+        };
+        match serde_json::from_str::<Config>(&text)
+            .map_err(|e| e.to_string())
+            .and_then(|c| c.validate().map(|_| c))
+        {
+            Ok(config) => (config, None),
+            Err(e) => Self::fallback(path, e),
+        }
+    }
+
+    fn fallback(path: &Path, why: String) -> (Config, Option<String>) {
+        let aside = path.with_extension("invalid.json");
+        let kept = fs::rename(path, &aside).is_ok();
+        let place = if kept { &aside } else { path };
+        let config = Config {
+            autonomy_mode: Autonomy::Observer,
+            ..Config::default()
+        };
+        let warning = format!(
+            "Your settings file could not be used ({why}). JARVIS started in observer mode with default settings. The old file is at {}.",
+            place.display()
+        );
+        (config, Some(warning))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let temp = path.with_extension("tmp");
+        fs::write(&temp, text)
+            .and_then(|_| fs::rename(&temp, path))
+            .map_err(|e| format!("Settings could not be saved: {e}"))
+    }
+}
