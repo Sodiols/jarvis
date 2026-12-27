@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 // On a desktop nobody sees there is no picture of the screen and no real mouse, so those parts are left out.
 const hidden = !!process.env.JARVIS_HIDDEN;
 const exe = resolve(process.env.JARVIS_EXE ?? "src-tauri/target/release/jarvis.exe"), shots = process.argv[2], camera = process.env.JARVIS_CAMERA;
-const dir = mkdtempSync(join(tmpdir(), "jarvis-v7-")), port = 9361, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const dir = mkdtempSync(join(tmpdir(), "jarvis-v7-")), port = Number(process.env.JARVIS_PORT ?? 9361), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: process.env.JARVIS_ONLY !== "10", hands_enabled: true, ai_enabled: false, key_open: "ctrl+alt+f9", key_talk: "ctrl+alt+f10", key_ask: "ctrl+alt+f11", key_stop: "ctrl+alt+f12" }));
 const until = async (what, check, ms = 15000) => { let last; for (const end = Date.now() + ms; Date.now() < end; await sleep(60)) { try { const v = await check(); if (v) return v; } catch (e) { last = e; } } throw new Error(`Timed out waiting for ${what}${last ? `: ${last.message}` : ""}`); };
 const typed = { answers: [], received: [] };

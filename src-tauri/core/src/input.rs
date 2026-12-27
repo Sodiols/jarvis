@@ -59,6 +59,18 @@ pub fn harm(label: &str, around: &[Item]) -> Harm {
     harm_in(label).max(question.unwrap_or(Harm::None))
 }
 
+/// Why nothing may be written into a field, by its name: address bars and terminals start things.
+pub fn untouchable(field: &str, window: &Window) -> Option<&'static str> {
+    let lower = field.to_lowercase();
+    if lower.contains("address") && (lower.contains("bar") || window.class == "CabinetWClass") {
+        Some("I don't type into an address bar, because that can start things.")
+    } else if ["terminal", "xterm", "powershell", "command prompt", "debug console"].iter().any(|w| lower.contains(w)) {
+        Some("That is a terminal, and I never type there.")
+    } else {
+        None
+    }
+}
+
 /// Whether the owner said the telling words of a label: "click send" means "Send message" too.
 pub fn told(label: &str, request: &str) -> bool {
     let (said, label) = (words(request), words(label));
@@ -101,15 +113,128 @@ fn no(why: impl Into<String>, next: &str) -> Fail {
     Fail::Error(why.into(), next.into())
 }
 
-/// Brings a window forward, and refuses the ones that are off limits.
-fn ready(window: &Window) -> Result<(), Fail> {
-    if let Some(why) = off_limits(window) {
-        return Err(no(format!("I can't work in {}. {why}", screen::program_name(window)), "Do that part yourself."));
+/// Only one part of JARVIS works the mouse, the keyboard or a control at a time.
+static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// JARVIS's turn at a window. Everything he sends to other programs goes through it, so a stop, a new instruction, the
+/// owner's own hands or another window in front end it before the next key or click.
+pub struct Turn<'a> {
+    window: isize,
+    front: bool,
+    token: &'a Token,
+    used: u64,
+    watch: crate::human::Watch,
+    _mine: std::sync::MutexGuard<'static, ()>,
+}
+
+impl<'a> Turn<'a> {
+    /// Waits for whoever works there now, and until the owner has let go of the mouse and keyboard. `front` also brings the
+    /// window forward, which only keys and clicks need. Refuses windows that are off limits.
+    pub fn take(window: &Window, front: bool, token: &'a Token) -> Result<Turn<'a>, Fail> {
+        /// How long the owner's hands must be still.
+        const STILL: Duration = Duration::from_millis(260);
+        const PATIENCE: Duration = Duration::from_secs(20);
+        if let Some(why) = off_limits(window) {
+            return Err(no(format!("I can't work in {}. {why}", screen::program_name(window)), "Do that part yourself."));
+        }
+        let mine = loop {
+            token.hold()?;
+            token.check()?;
+            match BUSY.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => sleep(Duration::from_millis(10)),
+            }
+        };
+        let watch = crate::human::Watch::start();
+        let began = std::time::Instant::now();
+        while owner_active().is_some_and(|idle| idle < STILL) {
+            token.check()?;
+            if began.elapsed() > PATIENCE {
+                return Err(Fail::Taken("You are using the mouse and keyboard, so I haven't started.".into()));
+            }
+            sleep(Duration::from_millis(20));
+        }
+        token.spare(began.elapsed());
+        crate::human::settle();
+        let turn = Turn { window: window.handle, front, token, used: crate::human::used(), watch, _mine: mine };
+        if front && desktop::front() != window.handle && !desktop::focus(window) {
+            return Err(no("I couldn't bring that window to the front.", "Click on it, then ask again."));
+        }
+        Ok(turn)
     }
-    if !desktop::focus(window) {
-        return Err(no("I couldn't bring that window to the front.", "Click on it, then ask again."));
+
+    /// Brings the window forward after all, for the rare control that only takes a real click.
+    fn bring(&mut self, window: &Window) -> Result<(), Fail> {
+        self.go()?;
+        if desktop::front() != window.handle && !desktop::focus(window) {
+            return Err(no("I couldn't bring that window to the front.", "Click on it, then ask again."));
+        }
+        self.front = true;
+        Ok(())
     }
-    Ok(())
+
+    /// Whether he may go on. Asked right before everything that is sent.
+    pub fn go(&self) -> Result<(), Fail> {
+        self.token.hold()?;
+        self.token.check()?;
+        let theirs = if self.watch.works() { crate::human::used() != self.used } else { false };
+        if theirs {
+            return Err(Fail::Taken("You took over, so I let go.".into()));
+        }
+        if self.front && desktop::front() != self.window {
+            return Err(Fail::Taken("Another window came forward, so I stopped.".into()));
+        }
+        Ok(())
+    }
+
+    /// Sends keys or mouse events, all of them or none.
+    fn emit(&self, inputs: &[INPUT]) -> Result<bool, Fail> {
+        self.go()?;
+        self.token.touch()?;
+        Ok(emit(inputs))
+    }
+
+    /// Writes down that a control is about to be changed directly.
+    pub fn touch(&self) -> Result<(), Fail> {
+        self.go()?;
+        self.token.touch()
+    }
+
+    /// Puts text where the cursor is, instead of what is selected or written there when `over`.
+    pub fn write(&self, text: &str, over: bool) -> Result<(), Fail> {
+        hands_off(self.token)?;
+        let mut keys = if over { vec![key(VK_CONTROL, false), key(VK_A, false), key(VK_A, true), key(VK_CONTROL, true)] } else { vec![] };
+        keys.extend(text.encode_utf16().flat_map(|u| [letter(u, false), letter(u, true)]));
+        if self.emit(&keys)? { Ok(()) } else { Err(no("Windows blocked the typing.", "The program may be running as administrator. Type it yourself.")) }
+    }
+
+    pub fn enter(&self) -> Result<(), Fail> {
+        self.emit(&[key(VK_RETURN, false), key(VK_RETURN, true)]).map(|_| ())
+    }
+
+    pub fn tab(&self) -> Result<(), Fail> {
+        self.emit(&[key(VK_TAB, false), key(VK_TAB, true)]).map(|_| ())
+    }
+
+    /// A click at a point, after looking that nothing covers it. The pointer goes back where it was.
+    pub fn click(&self, at: POINT) -> Result<(), Fail> {
+        if unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) } != HWND(self.window as *mut _) {
+            return Err(no("Something else is covering it.", "Move that out of the way and ask again."));
+        }
+        self.go()?;
+        let mut before = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut before);
+            SetCursorPos(at.x, at.y).map_err(oops)?;
+        }
+        let sent = self.emit(&[wheel(MOUSEEVENTF_LEFTDOWN, 0), wheel(MOUSEEVENTF_LEFTUP, 0)]);
+        sleep(Duration::from_millis(60));
+        unsafe {
+            let _ = SetCursorPos(before.x, before.y);
+        }
+        if sent? { Ok(()) } else { Err(no("Windows blocked the click.", "The program may be running as administrator. Click it yourself.")) }
+    }
 }
 
 /// The pressable things that fit a description, in the order they are numbered on screen.
@@ -118,12 +243,20 @@ pub fn find(what: &str, controls: &[Item]) -> Vec<Item> {
     screen::find(what, &usable, &[])
 }
 
-/// Presses one control. `on` asks for a state instead: ticked or not. Returns what was done, in words.
-pub fn press(window: &Window, item: &Item, on: Option<bool>, token: &Token) -> Result<String, Fail> {
+/// What came of a press.
+pub struct Pressed {
+    pub said: String,
+    /// Whether the control itself reports that it is now as it should be.
+    pub known: bool,
+}
+
+/// Presses one control. `on` asks for a state instead: ticked or not.
+pub fn press(window: &Window, item: &Item, on: Option<bool>, token: &Token) -> Result<Pressed, Fail> {
+    let known = |said: String| Ok(Pressed { said, known: true });
     let _pixels = Pixels::real();
     let _com = Com::start(COINIT_MULTITHREADED);
-    ready(window)?;
-    token.check()?;
+    // Controls are pressed directly, so the owner's own window can stay in front.
+    let mut turn = Turn::take(window, false, token)?;
     // The screen may have changed while the owner was deciding, so the control is looked up again just before.
     let gone = || no(format!("\"{}\" is no longer there.", item.name), "Look at the window and ask again.");
     let (_, e) = screen::elements(window).map_err(oops)?.into_iter()
@@ -136,64 +269,65 @@ pub fn press(window: &Window, item: &Item, on: Option<bool>, token: &Token) -> R
         // In File Explorer, pressing an item would start it, whatever kind of file it is.
         if item.kind == "item" && matches!(window.class.as_str(), "CabinetWClass" | "Progman" | "WorkerW" | "#32770") {
             let pick: IUIAutomationSelectionItemPattern = e.GetCurrentPatternAs(UIA_SelectionItemPatternId).map_err(oops)?;
+            turn.touch()?;
             pick.Select().map_err(oops)?;
-            return Ok(format!("I selected {}.", item.name));
+            return known(format!("I selected {}.", item.name));
         }
         if let Ok(tick) = e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
             let now = || tick.CurrentToggleState().map(|s| s == ToggleState_On);
             if on.is_some() && now().ok() == on {
-                return Ok(format!("{} was already {}.", item.name, if on == Some(true) { "on" } else { "off" }));
+                return known(format!("{} was already {}.", item.name, if on == Some(true) { "on" } else { "off" }));
             }
+            turn.touch()?;
             tick.Toggle().or_else(late).map_err(oops)?;
-            sleep(Duration::from_millis(150));
-            let is = now().map_err(oops)?;
+            // Some programs take a moment. Pressing again would only undo it.
+            let is = match on {
+                Some(want) => desktop::wait_for(token, Duration::from_millis(1500), || (now().ok() == Some(want)).then_some(want))?.map_or_else(|| now().map_err(oops), Ok)?,
+                None => { sleep(Duration::from_millis(150)); now().map_err(oops)? }
+            };
             return match on {
                 Some(want) if want != is => Err(no(format!("{} did not change.", item.name), "Try it yourself.")),
-                _ => Ok(format!("{} is {} now.", item.name, if is { "on" } else { "off" })),
+                _ => known(format!("{} is {} now.", item.name, if is { "on" } else { "off" })),
             };
         }
         if on.is_some() {
             return Err(no(format!("{} isn't something that can be on or off.", item.name), "Say \"click\" instead."));
         }
-        if item.kind == "field" {
+        if matches!(item.kind, "field" | "number" | "slider") {
+            turn.touch()?;
             e.SetFocus().map_err(oops)?;
-            return Ok(format!("{} is ready for typing.", item.name));
+            return known(format!("{} is ready for typing.", item.name));
         }
         if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+            turn.touch()?;
             p.Invoke().or_else(late).map_err(oops)?;
         } else if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+            turn.touch()?;
             p.Select().or_else(late).map_err(oops)?;
+            if desktop::wait_for(token, Duration::from_millis(1500), || p.CurrentIsSelected().is_ok_and(|s| s.as_bool()).then_some(()))?.is_some() {
+                return known(format!("{} is selected.", item.name));
+            }
         } else if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
             let open = p.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Expanded);
+            turn.touch()?;
             if open { p.Collapse() } else { p.Expand() }.or_else(late).map_err(oops)?;
+            let is = || p.CurrentExpandCollapseState().is_ok_and(|s| (s == ExpandCollapseState_Expanded) != open);
+            if desktop::wait_for(token, Duration::from_millis(1500), || is().then_some(()))?.is_some() {
+                return known(format!("{} is {} now.", item.name, if open { "closed" } else { "open" }));
+            }
         } else {
-            click(window, &e)?;
+            turn.bring(window)?;
+            let r = e.CurrentBoundingRectangle().map_err(oops)?;
+            turn.click(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 })?;
         }
     }
-    Ok(format!("I pressed {}.", item.name))
+    Ok(Pressed { said: format!("I pressed {}.", item.name), known: false })
 }
 
 /// A button that opens a dialog often answers only once the dialog closes. It was pressed all the same.
 fn late(e: windows::core::Error) -> windows::core::Result<()> {
     const UIA_E_TIMEOUT: i32 = 0x8013_1505_u32 as i32;
     if e.code().0 == UIA_E_TIMEOUT { Ok(()) } else { Err(e) }
-}
-
-/// A real mouse click, for controls that offer no other way. The pointer goes back where it was.
-unsafe fn click(window: &Window, e: &IUIAutomationElement) -> Result<(), Fail> {
-    let r = e.CurrentBoundingRectangle().map_err(oops)?;
-    let middle = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
-    if GetAncestor(WindowFromPoint(middle), GA_ROOT) != HWND(window.handle as *mut _) {
-        return Err(no("Something else is covering it.", "Move that out of the way and ask again."));
-    }
-    let mut before = POINT::default();
-    let _ = GetCursorPos(&mut before);
-    SetCursorPos(middle.x, middle.y).map_err(oops)?;
-    let mouse = |flags| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } } };
-    let sent = SendInput(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)], size_of::<INPUT>() as i32);
-    sleep(Duration::from_millis(60));
-    let _ = SetCursorPos(before.x, before.y);
-    if sent == 2 { Ok(()) } else { Err(no("Windows blocked the click.", "The program may be running as administrator. Click it yourself.")) }
 }
 
 /// What to do with the mouse.
@@ -226,8 +360,11 @@ impl How {
 }
 
 fn wheel(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
-    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, ..Default::default() } } }
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, dwExtraInfo: crate::human::OURS, ..Default::default() } } }
 }
+
+/// How fast the pointer travels, in percent. Set from the owner's settings.
+pub static SPEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
 /// When JARVIS last pressed or moved something, on Windows' own clock.
 static LAST_OURS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -240,6 +377,11 @@ fn emit(inputs: &[INPUT]) -> bool {
 
 /// How long ago the owner used the mouse or keyboard, when that was after JARVIS did.
 pub fn owner_active() -> Option<Duration> {
+    // Their hands are only here when this is the desktop they see.
+    static SEEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*SEEN.get_or_init(desktop::is_seen) {
+        return None;
+    }
     let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     unsafe {
         GetLastInputInfo(&mut last).as_bool().then_some(())?;
@@ -253,7 +395,7 @@ pub fn owner_active() -> Option<Duration> {
 /// The mouse at a point, in real pixels. The pointer goes back afterwards, except after moving or dragging it.
 pub fn mouse(window: &Window, at: POINT, how: &How, to: Option<POINT>, steps: i32, token: &Token) -> Result<(), Fail> {
     let _pixels = Pixels::real();
-    ready(window)?;
+    let turn = Turn::take(window, true, token)?;
     let clear = |p: POINT| unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) } == HWND(window.handle as *mut _);
     if ![Some(at), to].into_iter().flatten().all(clear) {
         return Err(no("Something else is covering it.", "Move that out of the way and ask again."));
@@ -262,10 +404,12 @@ pub fn mouse(window: &Window, at: POINT, how: &How, to: Option<POINT>, steps: i3
     let mut before = POINT::default();
     let glide = |from: POINT, to: POINT, parts: i32| -> Result<(), Fail> {
         // In steps, because programs only notice a drag that passes through the places in between.
+        let parts = (parts * 100 / SPEED.load(std::sync::atomic::Ordering::Relaxed).max(25) as i32).max(2);
         for i in 1..=parts {
-            token.check()?;
+            turn.go()?;
             let part = |a: i32, b: i32| a + (b - a) * i / parts;
             unsafe { SetCursorPos(part(from.x, to.x), part(from.y, to.y)) }.map_err(oops)?;
+            // Only looking around so far, which changes nothing.
             emit(&[wheel(MOUSEEVENTF_MOVE, 0)]);
             sleep(Duration::from_millis(12));
         }
@@ -278,12 +422,12 @@ pub fn mouse(window: &Window, at: POINT, how: &How, to: Option<POINT>, steps: i3
     let (down, up) = (wheel(MOUSEEVENTF_LEFTDOWN, 0), wheel(MOUSEEVENTF_LEFTUP, 0));
     let sent = match how {
         How::Move => true,
-        How::Click => emit(&[down, up]),
-        How::Double => emit(&[down, up]) && emit(&[down, up]),
-        How::Right => emit(&[wheel(MOUSEEVENTF_RIGHTDOWN, 0), wheel(MOUSEEVENTF_RIGHTUP, 0)]),
+        How::Click => turn.emit(&[down, up])?,
+        How::Double => turn.emit(&[down, up, down, up])?,
+        How::Right => turn.emit(&[wheel(MOUSEEVENTF_RIGHTDOWN, 0), wheel(MOUSEEVENTF_RIGHTUP, 0)])?,
         How::Drag => {
             let to = to.ok_or_else(|| no("I don't know where to drag it.", "Say where it should go."))?;
-            let took = emit(&[down]);
+            let took = turn.emit(&[down])?;
             sleep(Duration::from_millis(90));
             // Whatever happens on the way, the button must not stay down.
             let went = glide(at, to, 24);
@@ -295,8 +439,7 @@ pub fn mouse(window: &Window, at: POINT, how: &How, to: Option<POINT>, steps: i3
         How::Scroll(y, x) => {
             let mut all = true;
             for _ in 0..steps {
-                token.check()?;
-                all &= if *y != 0 { emit(&[wheel(MOUSEEVENTF_WHEEL, -y * 120)]) } else { emit(&[wheel(MOUSEEVENTF_HWHEEL, x * 120)]) };
+                all &= if *y != 0 { turn.emit(&[wheel(MOUSEEVENTF_WHEEL, -y * 120)])? } else { turn.emit(&[wheel(MOUSEEVENTF_HWHEEL, x * 120)])? };
                 sleep(Duration::from_millis(28));
             }
             all
@@ -396,7 +539,7 @@ fn set_clipboard(text: &str) -> bool {
 pub fn select_text(window: &Window, words: &str, token: &Token) -> Result<String, Fail> {
     let _pixels = Pixels::real();
     let _com = Com::start(COINIT_MULTITHREADED);
-    ready(window)?;
+    let turn = Turn::take(window, true, token)?;
     let missing = || no(format!("I can't find those words in {}, or it doesn't let me select them.", screen::program_name(window)), "Select them yourself, then ask me again.");
     unsafe {
         let automation = screen::automation().map_err(oops)?;
@@ -412,6 +555,7 @@ pub fn select_text(window: &Window, words: &str, token: &Token) -> Result<String
             }
             let Ok(text) = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) else { continue };
             let Ok(range) = text.DocumentRange().and_then(|d| d.FindText(&words.into(), false, true)) else { continue };
+            turn.touch()?;
             if range.Select().is_err() {
                 continue;
             }
@@ -433,11 +577,11 @@ fn key(code: VIRTUAL_KEY, up: bool) -> INPUT {
     if extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: code, dwFlags: flags, ..Default::default() } } }
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: code, dwFlags: flags, dwExtraInfo: crate::human::OURS, ..Default::default() } } }
 }
 
 fn letter(unit: u16, up: bool) -> INPUT {
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: unit, dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE }, ..Default::default() } } }
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: unit, dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE }, dwExtraInfo: crate::human::OURS, ..Default::default() } } }
 }
 
 /// Waits until no Ctrl, Alt, Shift or Windows key is held, so letters can't turn into shortcuts.
@@ -471,7 +615,7 @@ pub fn press_key(window: &Window, name: &str, token: &Token) -> Result<(), Fail>
     if *browser && !is_browser(window) {
         return Err(no(format!("{} isn't a browser.", screen::program_name(window)), "Bring your browser to the front first."));
     }
-    ready(window)?;
+    let turn = Turn::take(window, true, token)?;
     // Keys go to whatever has the keyboard, and in an editor that can be its terminal.
     if focused().is_some_and(|e| in_terminal(&e)) {
         return Err(no("The keyboard is in a terminal, and I never press keys there.", "Click somewhere else in the window first."));
@@ -481,7 +625,7 @@ pub fn press_key(window: &Window, name: &str, token: &Token) -> Result<(), Fail>
     }
     hands_off(token)?;
     let all: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).chain(keys.iter().rev().map(|k| key(*k, true))).collect();
-    if emit(&all) { Ok(()) } else { Err(no("Windows blocked the key.", "The program may be running as administrator. Press it yourself.")) }
+    if turn.emit(&all)? { Ok(()) } else { Err(no("Windows blocked the key.", "The program may be running as administrator. Press it yourself.")) }
 }
 
 fn focused() -> Option<IUIAutomationElement> {
@@ -489,7 +633,7 @@ fn focused() -> Option<IUIAutomationElement> {
 }
 
 /// True for a terminal inside another program, such as VS Code's.
-fn in_terminal(e: &IUIAutomationElement) -> bool {
+pub(crate) fn in_terminal(e: &IUIAutomationElement) -> bool {
     let says = |e: &IUIAutomationElement| unsafe {
         let text = format!("{} {} {}", e.CurrentName().unwrap_or_default(), e.CurrentClassName().unwrap_or_default(), e.CurrentAutomationId().unwrap_or_default()).to_lowercase();
         ["terminal", "xterm", "powershell", "command prompt", "debug console"].iter().any(|w| text.contains(w))
@@ -528,11 +672,11 @@ fn value(e: &IUIAutomationElement) -> Option<String> {
 pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token) -> Result<(String, bool), Fail> {
     let _pixels = Pixels::real();
     let _com = Com::start(COINIT_MULTITHREADED);
-    ready(window)?;
+    let turn = Turn::take(window, true, token)?;
     let name = screen::program_name(window);
     if let Some(into) = into {
         let all = screen::elements(window).map_err(oops)?;
-        let fields: Vec<Item> = all.iter().map(|(i, _)| i).filter(|i| matches!(i.kind, "field" | "list")).cloned().collect();
+        let fields: Vec<Item> = all.iter().map(|(i, _)| i).filter(|i| matches!(i.kind, "field" | "list" | "number")).cloned().collect();
         // A window with a single field needs no better description than that.
         let found = match (screen::find(into, &fields, &[]), fields.as_slice()) {
             (found, [only]) if found.is_empty() && ["field", "box", "text field", "text box", "the field", "the box", "the text box"].contains(&into.trim()) => vec![only.clone()],
@@ -562,9 +706,8 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
     if in_terminal(&e) {
         return Err(no("That is a terminal, and I never type there.", "Copy the text and paste it yourself."));
     }
-    let lower = field.to_lowercase();
-    if lower.contains("address") && (lower.contains("bar") || window.class == "CabinetWClass") {
-        return Err(no("I don't type into an address bar, because that can start things.", "Say \"open\" and the site, or \"search for\" something."));
+    if let Some(why) = untouchable(&field, window) {
+        return Err(no(why, "Say \"open\" and the site, or \"search for\" something."));
     }
     let before = value(&e).unwrap_or_default();
     hands_off(token)?;
@@ -574,7 +717,9 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
         // Something that isn't text, such as a picture, or that couldn't be read, couldn't be put back either.
         let safe = kept.is_some() || unsafe { windows::Win32::System::DataExchange::CountClipboardFormats() } == 0;
         if safe && set_clipboard(text) {
-            let sent = desktop::front() == window.handle && emit(&[key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
+            let sent = turn.emit(&[key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
+            // The owner's clipboard comes back whatever happened.
+            let sent = match sent { Ok(sent) => sent, Err(e) => { set_clipboard(kept.as_deref().unwrap_or("")); return Err(e); } };
             let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
             let (wanted, had) = (flat(text), flat(&before));
             let read = sent && desktop::wait_for(token, Duration::from_millis(1800), || value(&e).map(|v| flat(&v)).filter(|v| v.contains(&wanted) && *v != had))?.is_some();
@@ -582,18 +727,21 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
             sleep(Duration::from_millis(250));
             set_clipboard(kept.as_deref().unwrap_or(""));
             if !sent {
-                return Err(no("Another window came forward, so I didn't write anything.", "Go back to the field and ask again."));
+                return Err(no("Windows blocked the typing.", "The program may be running as administrator. Type it yourself."));
             }
             return Ok((if field.trim().is_empty() { "the field".into() } else { field }, read));
         }
     }
     let mut done = 0;
+    let mut written = before.chars().count();
+    // Reading a whole long document after every few letters would take longer than typing them.
+    let watched = value(&e).is_some() && written < 4000;
     let units: Vec<char> = text.chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect();
     for piece in units.chunks(20) {
-        token.check()?;
-        if desktop::front() != window.handle {
-            return Err(no(format!("Another window came forward, so I stopped after {done} of {} letters.", units.len()), "Go back to the field and ask me to type the rest."));
-        }
+        turn.go().map_err(|e| match e {
+            Fail::Taken(why) => Fail::Taken(format!("{why} {done} of {} letters are typed.", units.len())),
+            other => other,
+        })?;
         let mut keys = vec![];
         for c in piece {
             match c {
@@ -603,11 +751,17 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
                 c => keys.extend(c.encode_utf16(&mut [0; 2]).iter().flat_map(|u| [letter(*u, false), letter(*u, true)])),
             }
         }
-        if !emit(&keys) {
+        if !turn.emit(&keys)? {
             return Err(no(format!("Windows blocked the typing after {done} letters."), "The program may be running as administrator. Type it yourself."));
         }
         done += piece.len();
-        sleep(Duration::from_millis(15));
+        // At the pace of the program: letters that wait in its queue would still appear after a stop, and can come out double.
+        if watched {
+            let so_far = written;
+            written = desktop::wait_for(token, Duration::from_millis(900), || value(&e).map(|v| v.chars().count()).filter(|n| *n >= so_far + piece.len()))?.unwrap_or(so_far);
+        } else {
+            sleep(Duration::from_millis(15));
+        }
     }
     let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let (wanted, had) = (flat(text), flat(&before));
@@ -624,13 +778,6 @@ fn writable(e: &IUIAutomationElement) -> bool {
             _ => locked == Some(false),
         }
     }
-}
-
-/// A short description of a window, to see whether a press changed anything.
-pub fn look(window: &Window) -> (String, usize, Vec<String>) {
-    let controls = screen::controls(window).unwrap_or_default();
-    let title = desktop::active().map_or(String::new(), |w| format!("{} {}", w.handle, w.title));
-    (title, controls.len(), controls.into_iter().map(|c| c.name).collect())
 }
 
 #[cfg(test)]
@@ -673,6 +820,18 @@ mod tests {
         }
         for (program, class) in [(r"C:\x\chrome.exe", "Chrome_WidgetWin_1"), (r"C:\Windows\explorer.exe", "CabinetWClass"), (r"C:\x\WINWORD.EXE", "OpusApp")] {
             assert!(off_limits(&window(program, class)).is_none(), "{program}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_where_it_could_start_something() {
+        let browser = window(r"C:\x\chrome.exe", "Chrome_WidgetWin_1");
+        for bad in ["Address and search bar", "Terminal input", "Terminal 1, powershell"] {
+            assert!(untouchable(bad, &browser).is_some(), "{bad}");
+        }
+        assert!(untouchable("Address", &window(r"C:\Windows\explorer.exe", "CabinetWClass")).is_some());
+        for fine in ["Contrast", "Street address", "Title 1", "Search"] {
+            assert!(untouchable(fine, &browser).is_none(), "{fine}");
         }
     }
 

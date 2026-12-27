@@ -10,7 +10,7 @@ import { drawingIn, Markdown, Sources, type Source } from "./Markdown.tsx";
 import { copyable } from "./Panel.tsx";
 import { applyLook } from "./power.ts";
 import { hush } from "./speech.ts";
-import { coreState, isActive, isWritten, mergeTask, settledTodo, type Task } from "./state.ts";
+import { coreState, doing, isActive, isWritten, mergeTask, settledTodo, type Task } from "./state.ts";
 import { useVoice } from "./voice.ts";
 
 /** How long the companion stays after a short answer. */
@@ -35,6 +35,8 @@ export function Companion() {
   const [stage, setStage] = useState(false);
   /** The program he is working in right now, for a moment. */
   const [place, setPlace] = useState("");
+  /** Google sees the window in use right now. */
+  const [sight, setSight] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [born] = useState(Date.now);
   const box = useRef<HTMLDivElement>(null);
@@ -76,6 +78,7 @@ export function Companion() {
       void navigator.clipboard.writeText(copyable(words)).catch(() => setProblem("Windows would not let me copy. Press Copy instead."));
     }
     if (what === "quiet") quiet();
+    if (what === "hush") voice.silence();
   };
 
   useEffect(() => {
@@ -94,6 +97,7 @@ export function Companion() {
       listen<string>("problem", ({ payload }) => setProblem(payload)),
       listen("hush", () => hush()),
       listen<boolean>("stage", ({ payload }) => setStage(payload)),
+      listen<boolean>("sight", ({ payload }) => setSight(payload)),
       listen<string>("ask", ({ payload }) => void ask.current(payload)),
       listen<string>("at", ({ payload }) => { if (payload) setPlace(payload); }),
     ];
@@ -176,7 +180,7 @@ export function Companion() {
   const step = active.find((t) => t.origin !== "owner" && t !== job) ?? active.find((t) => t !== job) ?? active[0];
   const line = voice.asking ? "Press Allow, so I can hear you."
     : voice.mic === "live" && (voice.captions.jarvis || voice.captions.owner) ? voice.captions.jarvis || voice.captions.owner
-    : step ? (step.origin === "owner" && isWritten(step) ? step.request : step.progress ?? step.request)
+    : step ? (step.origin === "owner" && isWritten(step) ? step.request : doing(step))
     : recent ? recent.result ?? recent.error ?? "" : "";
   const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const pressed = voice.mic === "listening" || voice.mic === "live" || voice.mic === "connecting";
@@ -222,11 +226,24 @@ export function Companion() {
       {mode !== "cursor" && small("Stop recording", "M6 6h12v12H6Z", () => void send("stop recording"))}
     </span>
   );
+  /** What is open to the outside right now: the microphone, the screen, and whether anything goes to Google. */
+  const cloud = voice.mic === "live" || sight || active.some((t) => t.data?.["by"] === "google" || (voice.google && t.tool === "chat"));
+  const signs = (voice.mic === "live" || voice.mic === "listening" || sight || cloud) && (
+    <span className="signs" data-testid="signs">
+      {(voice.mic === "live" || voice.mic === "listening") && <span data-on={!voice.muted}>{voice.muted ? "Mic muted" : "Mic on"}</span>}
+      {sight && <span data-on>Google sees this window</span>}
+      {cloud && !sight && <span data-on>{voice.mic === "live" ? "Voice goes to Google" : "Asking Google"}</span>}
+    </span>
+  );
+  const muteButton = voice.mic === "live" && small(voice.muted ? "Unmute the microphone" : "Mute the microphone", voice.muted ? "M9 5a3 3 0 0 1 6 0v5M15 14a3 3 0 0 1-6-1v-3M5 11a7 7 0 0 0 11 5M12 18v3M4 4l16 16" : "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v3", () => voice.mute(!voice.muted), voice.muted);
+  const works = active.some((t) => !t.tool?.startsWith("record."));
+  const stopButton = (works || voice.speaking) && small("Stop this", "M7 7h10v10H7Z", () => { voice.silence(); if (works) void attempt(() => api.stopNow()); });
   const talkButton = (
     <button type="button" className="talk" aria-label={voice.google || voice.mic === "live" ? (pressed ? "End conversation" : "Start talking") : "Hold to talk"} aria-pressed={pressed} disabled={paused || (!boot.can_hear && !voice.google)}
       title={voice.google ? "Press once and talk, press again to end" : "Hold, speak, let go"}
       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); talk.current(true); }} onPointerUp={() => talk.current(false)} onPointerCancel={() => talk.current(false)}>
-      <Icon name="Talk" />
+      {/* Next to the mute button, a second microphone would say nothing about what this one does. */}
+      {voice.mic === "live" ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg> : <Icon name="Talk" />}
     </button>
   );
   const character = (size: number) => <Character look={config.companion_look} size={size} state={state} level={voice.speaking && !voice.level ? 0.35 : voice.level} />;
@@ -246,7 +263,8 @@ export function Companion() {
           {(talks || recording) && (
             <div className="bubble" role="status">
               {typing ? typed : <>
-                <p className="bubble-state" data-testid="companion-label">{label}{voice.mic === "live" && mode === "small" && <span className="text-warn"> Voice goes to Google</span>}</p>
+                <p className="bubble-state" data-testid="companion-label">{label}</p>
+                {mode === "small" && signs}
                 {said && <p className="line-clamp-4" data-testid="companion-line">{said}</p>}
               </>}
               {recorder}
@@ -256,7 +274,8 @@ export function Companion() {
         {mode === "small" && over && (
           <div className="mini-tools">
             {talkButton}
-            {busy && small("Stop", "M7 7h10v10H7Z", () => { quiet(); active.filter((t) => !t.tool?.startsWith("record.")).forEach((t) => void api.cancel(t.id).catch(() => {})); })}
+            {stopButton}
+            {muteButton}
             {!typing && small("Type", "M3 6h18v12H3ZM7 10h.01M11 10h.01M15 10h.01M8 14h8", () => { setTyping(true); void api.companionShow(true, true).then(() => input.current?.focus()); })}
             {small("Command center", "M4 5h7v6H4ZM13 5h7v14h-7ZM4 13h7v6H4Z", () => void api.openDashboard())}
             {small("Hide", "M5 9l7 7 7-7", () => panel.current("hide"))}
@@ -267,7 +286,7 @@ export function Companion() {
   }
 
   return (
-    <div ref={box} className="companion" data-size={size} data-place={config.companion_place === "top" ? "top" : "bottom"} data-busy={busy} data-rec={!!recording} data-testid="companion"
+    <div ref={box} className="companion" data-size={size} data-place={config.companion_place === "top" ? "top" : "bottom"} data-busy={busy} data-rec={!!recording} data-live={voice.mic === "live"} data-testid="companion"
       onMouseEnter={() => setOver(true)} onMouseLeave={() => setOver(false)}>
       {show && (
         <section className="sheet" aria-label="Answer" data-testid="answer">
@@ -289,14 +308,16 @@ export function Companion() {
       {cards}
       <div className="pill" data-tauri-drag-region>
         {character(42)}
-        {typing ? typed : (
+        {typing ? <div className="min-w-0 flex-1">{typed}{(works || cloud) && <p className="truncate text-xs text-muted" data-testid="companion-line">{works && step ? doing(step) : label}</p>}</div> : (
           <div className="min-w-0 flex-1 leading-tight" data-tauri-drag-region>
-            <p role="status" data-testid="companion-label" data-tauri-drag-region>{label}{(voice.mic === "live") && <span className="text-xs text-warn"> Voice goes to Google</span>}</p>
+            <p role="status" data-testid="companion-label" data-tauri-drag-region>{label}</p>
+            {signs}
             {line && <p className="line-clamp-2 text-xs text-muted" data-testid="companion-line" data-tauri-drag-region>{line}</p>}
           </div>
         )}
         {recorder}
-        {busy && small("Stop", "M7 7h10v10H7Z", () => { quiet(); active.filter((t) => !t.tool?.startsWith("record.")).forEach((t) => void api.cancel(t.id).catch(() => {})); })}
+        {stopButton}
+        {muteButton}
         {talkButton}
         {!typing && small("Type", "M3 6h18v12H3ZM7 10h.01M11 10h.01M15 10h.01M8 14h8", () => { setTyping(true); void api.companionShow(true, true).then(() => input.current?.focus()); })}
         {small("Command center", "M4 5h7v6H4ZM13 5h7v14h-7ZM4 13h7v6H4Z", () => void api.openDashboard())}

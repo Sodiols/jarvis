@@ -34,7 +34,7 @@ const hex = (color: string) => { let v = known.get(color); if (!v) { v = color.s
 
 const TAU = Math.PI * 2;
 const asleep = (s: CoreState) => s === "DORMANT";
-const busy = (s: CoreState) => !["READY", "DORMANT", "COMPLETED", "ERROR", "INTERRUPTED"].includes(s);
+const busy = (s: CoreState) => !["READY", "DORMANT", "COMPLETED", "UNSURE", "ERROR", "INTERRUPTED"].includes(s);
 const shade = (g: CanvasRenderingContext2D, x: number, y: number, r: number, ...stops: string[]) => { const f = g.createRadialGradient(x, y, 0, x, y, r); stops.forEach((s, i) => f.addColorStop(i / (stops.length - 1), s)); return f; };
 
 /** All paint on a sheet from -50 to 50. */

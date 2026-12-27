@@ -296,6 +296,9 @@ fn on_screen(text: &str) -> Option<Intent> {
     if let Some(goal) = after(text, &["watch my screen and guide me", "watch my screen and help me", "watch my screen", "guide me through", "guide me to", "guide me"]) {
         return intent("screen.guide", json!({ "goal": if goal.is_empty() { "whatever the owner is doing in this window" } else { goal } }));
     }
+    if let Some(what) = place_of(text) {
+        return intent("screen.point", json!({ "what": what }));
+    }
     let what = after(text, &["show me where", "show me which", "where is", "where's", "where are", "where do i find", "point to", "point at", "highlight"])?;
     let what = what.trim_end_matches(" is").trim_end_matches(" are").trim_end_matches(" on my screen").trim_end_matches(" on the screen");
     // "Where is Dhaka?" is a question about the world, not about the screen.
@@ -306,6 +309,20 @@ fn on_screen(text: &str) -> Option<Intent> {
     // "that example" needs the conversation to say what it was.
     let vague = lower.split(' ').any(|w| ["that", "it", "this", "those", "one"].contains(&w));
     (visible && !vague && !what.is_empty()).then(|| Intent { tool: "screen.point", args: json!({ "what": what }) })
+}
+
+/// "Where do I adjust the contrast on this clip?": the name of the control, when the question is about one.
+fn place_of(text: &str) -> Option<String> {
+    let rest = after(text, &["where do i", "where can i", "where should i", "where would i", "show me where to", "show me where i can", "show me where i", "how do i find"])?;
+    let rest = if after(text, &["how do i find"]).is_some() { rest } else {
+        after(rest, &["adjust", "change", "set", "edit", "turn on", "turn off", "turn up", "turn down", "lower", "raise", "increase", "decrease", "reduce", "click", "press", "toggle", "enable", "disable", "switch on", "switch off", "crop", "trim", "resize", "export", "control"])?
+    };
+    let rest = after(rest, &["the", "my", "its"]).unwrap_or(rest);
+    let lower = rest.to_lowercase();
+    // "On this clip" says which thing is meant, not what the control is called.
+    let end = [" on this", " in this", " for this", " of this", " on the", " in the", " for the", " of the", " on my", " in my", " here"].iter().filter_map(|j| lower.find(j)).min().unwrap_or(rest.len());
+    let what = rest.get(..end)?.trim();
+    (!what.is_empty() && what.split(' ').count() <= 4 && !["it", "this", "that"].contains(&what.to_lowercase().as_str())).then(|| what.to_string())
 }
 
 /// "Type hello into the search box". Quotation marks around the text are left out.
@@ -424,9 +441,23 @@ pub fn cuts(text: &str) -> Vec<(&str, &str)> {
     found
 }
 
+/// Whether a command that takes free text would swallow a second wish: "search YouTube for CapCut tutorials and pick the
+/// shortest". What is typed, remembered or put on a list is taken word for word, so there it is never the case.
+pub fn swallows(tool: &str, text: &str) -> bool {
+    const TAKES_WORDS: &[&str] = &["web.search", "web.play", "web.open", "web.research", "app.open", "app.window", "files.search", "screen.point", "input.press", "input.mouse", "view.open", "path.open", "project.open", "project.status", "sound.volume", "weather"];
+    // Verbs that are hardly ever part of a name or a topic.
+    const WISHES: &[&str] = &["pick", "choose", "select", "play", "open", "tell", "show", "explain", "summarize", "summarise", "compare", "read", "send", "save", "download", "click", "press", "lower", "raise", "turn", "type", "buy", "remind", "add", "create", "set", "close", "find", "give", "make", "write", "do", "let", "start", "stop", "minimize", "maximize", "scroll", "subscribe", "like", "email", "message"];
+    TAKES_WORDS.contains(&tool) && cuts(text).iter().any(|(_, rest)| {
+        let rest = after(rest, &["please", "also", "just"]).unwrap_or(rest);
+        rest.split(|c: char| !c.is_alphanumeric()).next().is_some_and(|w| WISHES.contains(&w.to_lowercase().as_str()))
+    })
+}
+
 /// True for the part of a request that asks for an explanation: "... and explain the first section".
 pub fn wants_explaining(text: &str) -> bool {
     after(text.trim(), &["explain", "summarize", "summarise", "tell me", "teach me", "compare", "describe", "read"]).is_some()
+        // A question of its own needs an answer to that question, not a summary.
+        && !text.to_lowercase().split(' ').any(|w| ["which", "whether", "who", "if", "why", "when"].contains(&w))
 }
 
 /// Whether these words are a yes or a no to a question on the screen, and nothing else. "Okay" alone is neither, because
@@ -539,6 +570,8 @@ mod tests {
             ("type \"react hooks\" into the search box", "input.type", json!({"text": "react hooks", "into": "search box"})),
             ("type I am in the garden", "input.type", json!({"text": "I am in the garden", "into": null})),
             ("undo", "input.key", json!({"key": "undo"})),
+            ("Where do I adjust the contrast on this clip?", "screen.point", json!({"what": "contrast"})),
+            ("show me where I can change the white balance", "screen.point", json!({"what": "white balance"})),
         ];
         for (text, name, args) in cases {
             assert_eq!(tool(text), Some((name, args)), "{text}");
@@ -550,6 +583,17 @@ mod tests {
         for text in ["show me how a black hole works", "explain this with a diagram", "visually explain how a black hole works", "draw it again in a simpler way", "", "open", "opening night", "forget everything", "delete C:\\", "delete 3", "delete everything", "done with this", "what type of file is this", "where is Dhaka", "show me where that example is", "what is an API", "explain how react works", "volume is too low today", "add task", "handover", "handover for", "status of", "জার্ভিস", "é", "remember"] {
             assert_eq!(tool(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_command_never_swallows_a_second_wish() {
+        for text in ["search YouTube for CapCut tutorials and pick the shortest useful one", "open Chrome then tell me the news", "play calm music and turn the lights down", "find invoice, and send it to Sam"] {
+            assert!(swallows(tool(text).unwrap().0, text), "{text}");
+        }
+        for text in ["type salt and pepper", "type open the door and tell him", "remember that I like tea and play chess", "remind me to call Sam and buy milk", "search Google for salt and pepper", "search for cut and paste shortcuts", "open Photos"] {
+            assert!(!swallows(tool(text).unwrap().0, text), "{text}");
+        }
+        assert_eq!(tool("where do I buy good tea"), None);
     }
 
     #[test]

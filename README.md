@@ -46,6 +46,10 @@ These phrases work instantly, without the AI:
 | `what do my notes say about the launch?` | Answers from folders you choose under Knowledge, with sources |
 | `do this in the background: ...`, `pause the job`, `continue the job`, `how is the job going` | Does a long job while you do something else. Needs Google |
 | `hand control`, `air mode`, `turn off the camera` | Works with your hands in front of the camera. Switch it on under Hands first |
+| `lower the contrast by ten`, `actually, only five down from the original`, `leave exposure alone` | Changes a value in the program you are using, once, and reads it back |
+| `make this design 1080 by 1350` | The same for several fields |
+| `search YouTube for CapCut tutorials, choose the shortest useful one under ten minutes and play it` | Chooses by your wishes, and says what it couldn't confirm |
+| `stop`, `wait`, `continue` | Only what he is doing right now |
 | `stop everything` | Ends talking, recording, guiding and all running work |
 | `find files named invoice` | Searches names in your approved folders |
 | `remind me at 6 pm to upload` | Brings up the companion at that time, plus a Windows notification if you have those switched on. Also: `in 20 minutes`, `tomorrow at 9`, `on Friday evening` |

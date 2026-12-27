@@ -9,6 +9,10 @@ use std::{
     sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     time::{Duration, Instant},
 };
+use crate::{
+    store::Status,
+    truth::{self, Did, Ledger},
+};
 use tungstenite::{stream::MaybeTlsStream, Error, Message, WebSocket};
 
 pub const ADDRESS: &str =
@@ -27,6 +31,10 @@ pub enum Input {
     Text(String),
     /// News he should mention once nobody is speaking, such as a finished job.
     Note(String),
+    /// Something he should know without answering it, such as what the owner typed meanwhile.
+    Context(String),
+    /// The window in use as it looks now, as a JPEG. Only while the owner shares it.
+    Frame(Vec<u8>),
     Stop,
 }
 
@@ -40,6 +48,8 @@ pub enum Output<'a> {
     Interrupted,
     /// What has been said so far in this exchange.
     Said { owner: &'a str, jarvis: &'a str },
+    /// What he was about to say wasn't true, so this is to be said instead, by the computer's own voice.
+    Instead(&'a str),
 }
 
 /// The parts of JARVIS a conversation needs. The engine provides them; tests can stand in.
@@ -50,6 +60,10 @@ pub trait Host {
     /// The result once an action has settled, and whether it is only waiting for permission.
     fn outcome(&self, id: i64) -> Option<(String, bool)>;
     fn record(&self, owner: &str, jarvis: &str);
+    /// How an action ended, and whether it is one that can change something.
+    fn ended(&self, id: i64) -> (Status, bool);
+    /// Called all the time, for things that depend on how long ago somebody spoke.
+    fn tick(&self) {}
 }
 
 /// Why a conversation ended, in words for the owner.
@@ -97,10 +111,73 @@ pub fn impatient(socket: &mut Socket) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_millis(15)))
 }
 
+/// Holds his voice back while it is about work, until his words have been compared with what happened. Ordinary talk goes
+/// straight through, and is cut off if it turns into a claim.
+#[derive(Default)]
+struct Gate {
+    sound: Vec<Vec<u8>>,
+    /// Nothing more of this answer may be heard.
+    cut: bool,
+    did: Vec<Did>,
+}
+
+impl Gate {
+    /// Whether an answer to these words has to wait for its end. Also when the words haven't arrived yet: sound can come
+    /// before the transcript, and what was asked isn't known then.
+    fn waits(&self, owner: &str, pending: bool) -> bool {
+        pending || self.did.iter().any(|d| d.effect) || owner.trim().is_empty() || truth::wants_action(owner)
+    }
+
+    fn hear(&mut self, sound: Vec<u8>, waits: bool, host: &dyn Host) {
+        if self.cut {
+            return;
+        }
+        if waits { self.sound.push(sound) } else {
+            self.flush(host);
+            host.output(Output::Sound(sound));
+        }
+    }
+
+    fn flush(&mut self, host: &dyn Host) {
+        for held in self.sound.drain(..) {
+            host.output(Output::Sound(held));
+        }
+    }
+
+    /// Lets a finished answer out if it is true. Otherwise returns what has to be said instead.
+    fn settle(&mut self, owner: &str, jarvis: &str, pending: usize, host: &dyn Host) -> Option<String> {
+        if self.cut {
+            return None;
+        }
+        let mut did = self.did.clone();
+        // Something else can be talked about while work goes on. Only a word about its end would be early.
+        if pending > 0 && truth::claims_success(jarvis) {
+            did.push(Did { what: "pending".into(), result: "Not confirmed. It isn't finished yet.".into(), status: Status::Unverified, effect: true });
+        }
+        let unheard = jarvis.trim().is_empty() && !self.sound.is_empty() && !owner.trim().is_empty() && truth::wants_action(owner);
+        let (said, _) = if unheard { (truth::account(&did), Status::Unverified) } else { truth::told(jarvis.trim(), owner, &did) };
+        if !unheard && said == jarvis.trim() {
+            self.flush(host);
+            return None;
+        }
+        self.sound.clear();
+        // Without words for his sound there is nothing to compare, and without work nothing to tell.
+        let said = if said.is_empty() { "I can't confirm that. Look at the screen, or ask me again.".to_string() } else { said.split("\n\n").next().unwrap_or("").to_string() };
+        Some(said)
+    }
+
+    fn clear(&mut self) {
+        self.sound.clear();
+        self.cut = false;
+    }
+}
+
 struct Waiting {
     task: i64,
     call: String,
     name: String,
+    /// The action with its details.
+    what: String,
     since: Instant,
     /// Google was already told that this needs permission.
     told: bool,
@@ -124,6 +201,12 @@ struct Talk {
     english: bool,
     waiting: Vec<Waiting>,
     notes: Vec<String>,
+    /// What to tell him without wanting an answer.
+    context: Vec<String>,
+    /// The actions asked for since the owner last spoke: Google's number for it, the action with its details, and the task.
+    asked: Vec<(String, String, i64)>,
+    /// The connection broke since the owner last spoke, so Google may ask for the same thing again.
+    broke: bool,
     /// When Google last became ready. None until it has once.
     ready: Option<Instant>,
 }
@@ -131,7 +214,7 @@ struct Talk {
 pub fn talk(setup: &Setup, input: &Receiver<Input>, host: &dyn Host) -> End {
     /// How often a broken connection is made again before giving up.
     const TRIES: u32 = 4;
-    let mut t = Talk { resume: None, english: true, waiting: vec![], notes: vec![], ready: None };
+    let mut t = Talk { resume: None, english: true, waiting: vec![], notes: vec![], context: vec![], asked: vec![], broke: false, ready: None };
     let mut tries = 0;
     loop {
         let began = Instant::now();
@@ -152,13 +235,15 @@ pub fn talk(setup: &Setup, input: &Receiver<Input>, host: &dyn Host) -> End {
                     match input.recv_timeout(until.saturating_duration_since(Instant::now())) {
                         Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => return End::Stopped,
                         Ok(Input::Text(text) | Input::Note(text)) => t.notes.push(text),
+                        Ok(Input::Context(text)) => t.context.push(text),
                         // Old sound would only be heard too late.
-                        Ok(Input::Sound(_)) | Err(RecvTimeoutError::Timeout) => {}
+                        Ok(Input::Sound(_) | Input::Frame(_)) | Err(RecvTimeoutError::Timeout) => {}
                     }
                 }
             }
             Err(end) => return end,
         }
+        t.broke = true;
         // A new connection doesn't know the questions of the old one, so their answers go as news.
         for w in &mut t.waiting {
             w.told = true;
@@ -175,7 +260,7 @@ enum Next {
 
 /// Runs one connection.
 fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn Host) -> Result<Next, End> {
-    let Talk { resume, english, waiting, notes, ready: since } = t;
+    let Talk { resume, english, waiting, notes, context, asked, broke, ready: since } = t;
     let (mut socket, _) = tungstenite::connect(format!("{}?key={}", setup.address, setup.key)).map_err(why)?;
     impatient(&mut socket).map_err(|e| End::Lost(e.to_string()))?;
     // Without a language, Google guesses one from the accent, and guessed Hindi for the owner's English.
@@ -194,9 +279,13 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
 
     let (mut ready, mut owner, mut jarvis) = (false, String::new(), String::new());
     let mut early: Vec<Vec<u8>> = vec![];
+    // Only the newest one: an older picture is already wrong.
+    let mut frame: Option<Vec<u8>> = None;
     let mut acted = false;
     let mut last_words = Instant::now();
+    let mut gate = Gate::default();
     loop {
+        host.tick();
         loop {
             match input.try_recv() {
                 Ok(Input::Sound(pcm)) => early.push(pcm),
@@ -208,12 +297,16 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
                     owner = text.clone();
                     jarvis.clear();
                     acted = false;
+                    gate = Gate::default();
+                    (*broke, *asked) = (false, vec![]);
                     host.output(Output::Said { owner: &owner, jarvis: "" });
                     send(&mut socket, json!({ "realtimeInput": { "text": text } }))?;
                 }
                 Ok(Input::Text(text) | Input::Note(text)) => notes.push(text),
+                Ok(Input::Context(text)) => context.push(text),
+                Ok(Input::Frame(jpeg)) => frame = Some(jpeg),
                 Ok(Input::Stop) | Err(TryRecvError::Disconnected) => {
-                    if !owner.is_empty() && !acted {
+                    if !owner.is_empty() && !acted && gate.sound.is_empty() {
                         host.record(&owner, &jarvis);
                     }
                     let _ = socket.close(None);
@@ -227,6 +320,13 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
         if ready {
             for pcm in early.drain(..) {
                 send(&mut socket, json!({ "realtimeInput": { "audio": { "data": BASE64.encode(pcm), "mimeType": "audio/pcm;rate=16000" } } }))?;
+            }
+            if let Some(jpeg) = frame.take() {
+                send(&mut socket, json!({ "realtimeInput": { "video": { "data": BASE64.encode(jpeg), "mimeType": "image/jpeg" } } }))?;
+            }
+            if !context.is_empty() {
+                let turns: Vec<Value> = context.drain(..).map(|c| json!({ "role": "user", "parts": [{ "text": c }] })).collect();
+                send(&mut socket, json!({ "clientContent": { "turns": turns, "turnComplete": false } }))?;
             }
             // Not while somebody is speaking: news can wait for the end of a sentence.
             if owner.is_empty() && jarvis.is_empty() {
@@ -242,7 +342,7 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
             let _ = socket.close(None);
             return Err(End::Quiet);
         }
-        report(&mut socket, waiting, host)?;
+        report(&mut socket, waiting, &mut gate.did, host)?;
 
         let text = match socket.read() {
             Ok(Message::Text(t)) => t.to_string(),
@@ -282,11 +382,16 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
         }
         let content = &event["serverContent"];
         if content["interrupted"] == true {
+            gate.clear();
             host.output(Output::Interrupted);
+        }
+        // Google forgot the question, but what was begun goes on, and how it ends is told as news.
+        for id in event["toolCallCancellation"]["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            waiting.iter_mut().filter(|w| w.call == id).for_each(|w| w.told = true);
         }
         for part in content["modelTurn"]["parts"].as_array().into_iter().flatten() {
             if let Some(sound) = part["inlineData"]["data"].as_str().and_then(|d| BASE64.decode(d).ok()) {
-                host.output(Output::Sound(sound));
+                gate.hear(sound, gate.waits(&owner, !waiting.is_empty()), host);
             }
         }
         let heard = content["inputTranscription"]["text"].as_str().unwrap_or("");
@@ -301,24 +406,63 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
             }
             if !heard.is_empty() && owner.is_empty() {
                 acted = false;
+                gate = Gate { sound: std::mem::take(&mut gate.sound), ..Gate::default() };
+                (*broke, *asked) = (false, vec![]);
             }
             owner += heard;
             jarvis += said;
             last_words = Instant::now();
-            host.output(Output::Said { owner: owner.trim(), jarvis: jarvis.trim() });
+            let waits = gate.waits(&owner, !waiting.is_empty());
+            if !waits && !gate.cut {
+                // Ordinary talk that turns into a claim is stopped where it is.
+                if truth::claims(&jarvis) && !gate.did.iter().any(|d| !d.effect) {
+                    gate.clear();
+                    gate.cut = true;
+                    host.output(Output::Interrupted);
+                    let (said, _) = truth::told(jarvis.trim(), &owner, &gate.did);
+                    jarvis = said;
+                    host.output(Output::Instead(&jarvis));
+                } else {
+                    gate.flush(host);
+                }
+            }
+            let shown = if waits { "" } else { jarvis.trim() };
+            host.output(Output::Said { owner: owner.trim(), jarvis: shown });
         }
         for call in event["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             let (name, id) = (call["name"].as_str().unwrap_or(""), call["id"].as_str().unwrap_or(""));
             last_words = Instant::now();
-            match host.act(name, &call["args"], owner.trim()) {
+            // What he said before asking for something was only the way there.
+            if !gate.sound.is_empty() {
+                if truth::claims_success(&jarvis) { gate.sound.clear() } else { gate.flush(host) }
+            }
+            jarvis.clear();
+            let what = Ledger::key(name, &call["args"]);
+            // The same call again is the same action, not a second one: Google repeats itself after a lost connection, and
+            // "ten less" twice would be twenty.
+            let adds_up = name == "change_value" && call["args"].to_string().contains("\"by\"");
+            let before = asked.iter().find(|(call, key, _)| (!id.is_empty() && call == id) || ((*broke || adds_up) && *key == what)).map(|a| a.2);
+            let begun = match before { Some(task) => Ok(task), None => Ledger(gate.did.clone()).refuse(name, &call["args"]).map_or_else(|| host.act(name, &call["args"], owner.trim()), Err) };
+            match begun {
                 Ok(task) => {
                     acted = true;
-                    waiting.push(Waiting { task, call: id.into(), name: name.into(), since: Instant::now(), told: false });
+                    if before.is_none() { asked.push((id.into(), what.clone(), task)); }
+                    waiting.push(Waiting { task, call: id.into(), name: name.into(), what, since: Instant::now(), told: false });
                 }
+                Err(e) if e.starts_with("Not done.") => answer(&mut socket, id, name, &e)?,
                 Err(e) => answer(&mut socket, id, name, &format!("Not done. {e}"))?,
             }
         }
         if content["turnComplete"] == true {
+            let spoke = !jarvis.trim().is_empty() || !gate.sound.is_empty();
+            if spoke {
+                if let Some(said) = gate.settle(&owner, &jarvis, waiting.iter().filter(|w| !w.told).count(), host) {
+                    jarvis = said;
+                    host.output(Output::Instead(&jarvis));
+                }
+                host.output(Output::Said { owner: owner.trim(), jarvis: jarvis.trim() });
+                gate = Gate::default();
+            }
             if !owner.is_empty() && !jarvis.is_empty() && !acted {
                 host.record(owner.trim(), jarvis.trim());
             }
@@ -360,9 +504,13 @@ pub fn sample(key: &str, voice: &str, name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Tells Google how its actions turned out.
-fn report(socket: &mut Socket, waiting: &mut Vec<Waiting>, host: &dyn Host) -> Result<(), End> {
+fn report(socket: &mut Socket, waiting: &mut Vec<Waiting>, did: &mut Vec<Did>, host: &dyn Host) -> Result<(), End> {
     let mut left = vec![];
     for mut w in waiting.drain(..) {
+        if let Some((result, false)) = host.outcome(w.task) {
+            let (status, effect) = host.ended(w.task);
+            did.push(Did { what: w.what.clone(), result, status, effect });
+        }
         match host.outcome(w.task) {
             Some((_, true)) if w.told => left.push(w),
             Some((_, true)) => {
@@ -429,7 +577,10 @@ fn refusal(reason: &str) -> End {
 /// The actions Google may ask for: the same ones the offline AI has, plus two for looking things up.
 pub fn actions() -> Value {
     let mut all: Vec<Value> = serde_json::from_str(include_str!("ai_tools.json")).expect("the built-in action list is valid");
-    all.extend(serde_json::from_str::<Vec<Value>>(include_str!("live_tools.json")).expect("the built-in action list is valid"));
+    let more: Vec<Value> = serde_json::from_str(include_str!("live_tools.json")).expect("the built-in action list is valid");
+    // Google's own version of an action, with more to choose from, takes the place of the short one.
+    all.retain(|a| !more.iter().any(|m| m["name"] == a["name"]));
+    all.extend(more);
     for action in &mut all {
         // He waits for the result before speaking, so he can't announce something that then fails.
         action["behavior"] = json!("BLOCKING");

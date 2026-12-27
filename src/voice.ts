@@ -21,8 +21,10 @@ export interface VoiceState {
   sending: boolean;
   /** Windows is asking whether the microphone may be used, and waits for a click. */
   asking: boolean;
+  /** The conversation goes on, but the microphone is closed. */
+  muted: boolean;
 }
-export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, spoken: "", googleDown: false, sending: false, asking: false };
+export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, spoken: "", googleDown: false, sending: false, asking: false, muted: false };
 
 interface Needs {
   config?: Config;
@@ -52,9 +54,10 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
     return () => void off.then((stop) => stop());
   }, []);
 
+  const call = useRef<Call | null>(null);
   const say = useCallback((words: string) => {
     if (!words.trim()) return;
-    void speak(words, (speaking) => set(speaking ? { speaking } : { speaking, spoken: "" }), (spoken) => set({ spoken })).then((spoken) => { if (!spoken) problem("Windows has no English voice installed, so answers can't be read aloud."); });
+    void speak(words, (speaking) => { call.current?.deafen(speaking); set(speaking ? { speaking } : { speaking, spoken: "" }); }, (spoken) => set({ spoken })).then((spoken) => { if (!spoken) problem("Windows has no English voice installed, so answers can't be read aloud."); });
   }, [problem, set]);
 
   // Reads out what the owner asked for since this window opened. Google speaks for itself, and steps are only part of an answer.
@@ -85,12 +88,11 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
 
   const send = useCallback(async (request: string) => {
     set({ sending: true });
-    const ok = await attempt(async () => { hush(); accepted(await api.submit(request)); });
+    const ok = await attempt(async () => { hush(); call.current?.hush(); const task = await api.submit(request); if (task) accepted(task); });
     set({ sending: false });
     return ok;
   }, [attempt, accepted, set]);
 
-  const call = useRef<Call | null>(null);
   /** Words that belong to the conversation: into it while talking, and as a typed request otherwise. */
   const tell = useCallback(async (words: string) => {
     if (call.current && (await api.liveText(words).catch(() => false))) return true;
@@ -117,9 +119,10 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
           speaking: (speaking) => set({ speaking }),
           spoken: (spoken) => set({ spoken }),
           said: (owner, jarvis) => set({ captions: { owner, jarvis } }),
+          instead: (text) => { if (mode !== "write") say(text); },
           ended: (message, retry) => {
             call.current = null;
-            set({ mic: "off", level: 0, speaking: false, ...(retry ? {} : { googleDown: true }) });
+            set({ mic: "off", level: 0, speaking: false, muted: false, ...(retry ? {} : { googleDown: true }) });
             if (message) problem(message);
           },
         });
@@ -138,9 +141,10 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
     if (down === held.current) return;
     held.current = down;
     if (!down || !canHear || paused || mic !== "off") return;
-    // Speaking to him interrupts him.
+    // Speaking to him interrupts his words, not his work: what follows may only correct it. The rest of an answer that is
+    // still being written isn't read out any more.
     hush();
-    tasks.filter((t) => t.tool === "chat" && isActive(t)).forEach((t) => void api.cancel(t.id).catch(() => {}));
+    tasks.filter((t) => t.tool === "chat" && isActive(t)).forEach((t) => read.current.set(t.id, -1));
     void attempt(async () => {
       let recording: Recording;
       try { recording = await record((asking) => set({ asking })); } catch { throw MIC_HELP; }
@@ -162,5 +166,9 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
   /** Ends all sound at once: what is being said, heard and recorded from the microphone. */
   const quiet = useCallback(() => { hush(); talk.current(false); call.current?.stop(); set({ speaking: false }); }, [set]);
 
-  return { ...state, google, talk, say, send, tell, quiet, attempt, retryGoogle: useCallback(() => set({ googleDown: false }), [set]) };
+  /** Ends his words, and leaves the conversation and the work alone. */
+  const silence = useCallback(() => { hush(); call.current?.hush(); set({ speaking: false }); }, [set]);
+  const mute = useCallback((on: boolean) => { call.current?.mute(on); set({ muted: on && !!call.current }); }, [set]);
+
+  return { ...state, google, silence, mute, talk, say, send, tell, quiet, attempt, retryGoogle: useCallback(() => set({ googleDown: false }), [set]) };
 }

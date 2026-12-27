@@ -87,8 +87,14 @@ fn boot(app: State<App>) -> Result<Boot, String> {
 }
 
 #[tauri::command(async)]
-fn submit(app: State<App>, request: String) -> Result<Task, String> {
-    app.engine()?.submit(&request)
+fn submit(app: State<App>, request: String) -> Result<Option<Task>, String> {
+    app.engine()?.typed(&request)
+}
+
+/// Stops what he is doing right now. The conversation and a recording go on.
+#[tauri::command(async)]
+fn stop_now(app: State<App>) -> Result<bool, String> {
+    Ok(app.engine()?.stop_now())
 }
 
 #[tauri::command(async)]
@@ -278,6 +284,7 @@ fn live_start(app: State<App>, events: Channel<InvokeResponseBody>) -> Result<()
             Output::Reconnecting => send(&events, json!({ "kind": "reconnecting" })),
             Output::Listening => send(&events, json!({ "kind": "listening" })),
             Output::Interrupted => send(&events, json!({ "kind": "interrupted" })),
+            Output::Instead(said) => send(&events, json!({ "kind": "instead", "text": said })),
             Output::Said { owner, jarvis } => send(&events, json!({ "kind": "said", "owner": owner, "jarvis": jarvis })),
         },
         move |end| {
@@ -386,16 +393,18 @@ pub(crate) fn place_companion(handle: &AppHandle) {
     let config = engine.config();
     let following = config.companion_size == "cursor";
     let wanted = config.companion_place;
+    // Asked before locking: the main thread answers these, and it may be waiting for the same lock after a shortcut.
+    let screens = window.available_monitors().unwrap_or_default();
+    let (primary, outer) = (window.primary_monitor().ok().flatten(), window.outer_position());
     let mut companion = app.companion.lock().unwrap_or_else(|e| e.into_inner());
     let middle = |r: windows::Win32::Foundation::RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     let own: Option<(i32, i32)> = wanted.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
     let at = *companion.screen.get_or_insert_with(|| own.unwrap_or_else(|| desktop::active().and_then(|w| desktop::place(w.handle)).map_or((0, 0), middle)));
-    let screens = window.available_monitors().unwrap_or_default();
     let holds = |m: &&tauri::Monitor| {
         let (p, s) = (m.position(), m.size());
         (p.x..p.x + s.width as i32).contains(&at.0) && (p.y..p.y + s.height as i32).contains(&at.1)
     };
-    let Some(screen) = screens.iter().find(holds).cloned().or_else(|| window.primary_monitor().ok().flatten()) else { return };
+    let Some(screen) = screens.iter().find(holds).cloned().or(primary) else { return };
     let scale = screen.scale_factor();
     let used = companion.size;
     let (w, h) = ((companion.size.0 * scale).round() as i32, (companion.size.1 * scale).round() as i32);
@@ -411,7 +420,7 @@ pub(crate) fn place_companion(handle: &AppHandle) {
     };
     let put = PhysicalPosition { x: x.min(right - w).max(left), y: y.min(bottom - h).max(top) };
     // Beside the mouse only the size is set here; `follow` does the moving.
-    let put = if following { window.outer_position().unwrap_or(put) } else { put };
+    let put = if following { outer.unwrap_or(put) } else { put };
     companion.put = Some(put);
     drop(companion);
     // Moving first lets Windows apply the new screen's scaling before the size is set.
@@ -432,9 +441,10 @@ fn companion_moved(handle: &AppHandle, to: PhysicalPosition<i32>) {
         std::thread::sleep(Duration::from_millis(500));
         let (Some(window), Some(app)) = (handle.get_webview_window("companion"), handle.try_state::<App>()) else { return };
         let (Ok(now), Ok(size), Ok(engine)) = (window.outer_position(), window.outer_size(), app.engine()) else { return };
+        let visible = window.is_visible().unwrap_or(false);
         let mut companion = app.companion.lock().unwrap_or_else(|e| e.into_inner());
         let ours = companion.put.is_some_and(|p| (p.x - now.x).abs() < 3 && (p.y - now.y).abs() < 3);
-        if now != to || ours || !window.is_visible().unwrap_or(false) || app.following.load(Ordering::SeqCst) {
+        if now != to || ours || !visible || app.following.load(Ordering::SeqCst) {
             return;
         }
         companion.put = Some(now);
@@ -514,6 +524,10 @@ fn main() {
                     if let Some(content) = what.strip_prefix("open:").and_then(|c| serde_json::from_str(c).ok()) {
                         return panels::open(&handle, content);
                     }
+                    if let Some(sight) = what.strip_prefix("sight:") {
+                        let _ = handle.emit("sight", sight == "on");
+                        return;
+                    }
                     if let Some(mode) = what.strip_prefix("hands:") {
                         return panels::hands(&handle, mode);
                     }
@@ -527,7 +541,7 @@ fn main() {
                         return;
                     }
                     // A panel in front is meant before the answer above the companion.
-                    let done = what != "quiet" && panels::act(&handle, what);
+                    let done = !matches!(what, "quiet" | "hush") && panels::act(&handle, what);
                     if !done || what == "hide" {
                         let _ = handle.emit("panel", what);
                     }
@@ -617,7 +631,7 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            boot, submit, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, live_text,
+            boot, submit, stop_now, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, live_text,
             live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot, add_knowledge_folder, knowledge, read_knowledge, open_document, voice_sample,
             companion_hold, panels::open_panel, panels::panel_info, panels::panel_fit, panels::panel_act, panels::panel_front, panels::panel_mirror, panels::panel_touch, panels::panel_picture, panels::panels, panels::panel_move, panels::panel_close, panels::hands_open, panels::hands_close, panels::hand_mouse
         ])

@@ -208,7 +208,7 @@ impl Brain {
             let so_far = saying(&written);
             if so_far.len() > said.len() {
                 said = so_far;
-                if claims(&said) {
+                if crate::truth::claims(&said) {
                     return Ok(None);
                 }
                 heard(&said);
@@ -379,29 +379,6 @@ pub fn rules() -> String {
     include_str!("ai_rules.txt").replace("{actions}", &lines.join("\n"))
 }
 
-/// True when talk claims a finished or promised action, such as "I have noted that" or "I'll remind you". Talking
-/// changes nothing, so any such claim is false.
-// shortcut: English patterns only, so an unusual wording can slip through; extend the lists when one does.
-fn claims(said: &str) -> bool {
-    const DID: [&str; 22] = [
-        "added", "set", "noted", "saved", "stored", "marked", "deleted", "removed", "created", "scheduled", "updated", "finished",
-        "completed", "remembered", "forgotten", "opened", "written", "prepared", "recorded", "changed", "started", "made",
-    ];
-    const WILL: [&str; 9] = ["call", "remember", "remind", "add", "save", "note", "delete", "remove", "schedule"];
-    let lower = said.to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
-    (0..words.len()).any(|i| {
-        let after = |n: usize, list: &[&str]| words.iter().skip(i + n).take(3).any(|w| list.contains(w));
-        match (words[i], words.get(i + 1)) {
-            ("i've", _) => after(1, &DID),
-            ("i", Some(&"have")) => after(2, &DID) && words.get(i + 2) != Some(&"not"),
-            ("i'll", _) => after(1, &WILL),
-            ("i", Some(&"will")) => after(2, &WILL) && words.get(i + 2) != Some(&"not"),
-            _ => false,
-        }
-    })
-}
-
 /// The words of a "talk" answer that is still being written, with JSON escapes undone.
 fn saying(written: &str) -> String {
     let Some((head, tail)) = written.split_once("\"say\"") else { return String::new() };
@@ -451,7 +428,7 @@ pub fn plan(name: &str, args: &Value, request: &str, now: &ZonedDateTime) -> Res
         "open_site" => intent("web.open", json!({ "site": need("site")? })),
         "read_page" => intent("web.read", json!({ "url": need("url")? })),
         "look_at_screen" => intent("screen.explain", json!({ "question": text("question").unwrap_or("What is on the screen?") })),
-        "point_at" => intent("screen.point", json!({ "what": need("what")? })),
+        "point_at" => intent("screen.point", json!({ "what": need("what")?, "shape": text("shape"), "note": text("note") })),
         "guide_me" => intent("screen.guide", json!({ "goal": need("goal")? })),
         "clear_highlights" => intent("screen.clear", json!({})),
         "record_screen" => match need("action")? {
@@ -468,12 +445,32 @@ pub fn plan(name: &str, args: &Value, request: &str, now: &ZonedDateTime) -> Res
         "set_volume" => intent("sound.volume", json!({ "to": need("to")? })),
         "press_button" => {
             let on = match text("state") { Some("on") => json!(true), Some("off") => json!(false), _ => Value::Null };
-            intent("input.press", json!({ "what": need("name")?, "on": on }))
+            intent("input.press", json!({ "what": need("name")?, "on": on, "expect": text("expect") }))
+        }
+        "change_value" => {
+            let set: Vec<Value> = args["changes"].as_array().ok_or_else(unclear)?.iter().map(|c| {
+                let to = c["to"].as_str().map(String::from).or(c["to"].as_f64().map(crate::session::trim));
+                let mut one = json!({ "control": c["control"].as_str().filter(|n| !n.trim().is_empty()) });
+                if let Some(to) = to { one["to"] = json!(to); } else { one["by"] = c["by"].clone(); one["from"] = c["from"].clone(); }
+                one
+            }).collect();
+            if set.is_empty() || set.len() > 12 || set.iter().any(|c| c["to"].is_null() && !c["by"].is_number()) {
+                return Err(unclear());
+            }
+            intent("input.set", json!({ "set": set, "keep": args["keep"].as_array().cloned().unwrap_or_default(), "correct": args["corrects"] == true }))
+        }
+        "choose_video" => {
+            let mut out = json!({ "topic": need("topic")?, "pick": text("pick").unwrap_or("first") });
+            for (from, to) in [("under_minutes", "under"), ("over_minutes", "over")] {
+                if let Some(n) = args[from].as_f64().filter(|n| *n > 0.0) { out[to] = json!((n * 60.0) as i64); }
+            }
+            if let Some(l) = text("language") { out["language"] = json!(l); }
+            intent("video.find", out)
         }
         "type_text" => intent("input.type", json!({ "text": need("text")?, "into": text("into") })),
-        "use_mouse" => intent("input.mouse", json!({ "how": need("action")?, "what": text("what").unwrap_or(""), "to": text("to"), "amount": args["amount"].as_i64() })),
+        "use_mouse" => intent("input.mouse", json!({ "how": need("action")?, "what": text("what").unwrap_or(""), "to": text("to"), "amount": args["amount"].as_i64(), "expect": text("expect") })),
         "select_text" => intent("input.select", json!({ "text": need("text")? })),
-        "press_key" => intent("input.key", json!({ "key": need("key")?.to_lowercase() })),
+        "press_key" => intent("input.key", json!({ "key": need("key")?.to_lowercase(), "expect": text("expect") })),
         "write_on_screen" => intent("answer.show", json!({ "text": need("text")? })),
         "look_in_documents" => intent("knowledge.ask", json!({ "question": need("question")?, "words": text("words").unwrap_or("") })),
         "recent_activity" => intent("history.recent", json!({ "about": text("about").unwrap_or("") })),
@@ -549,7 +546,7 @@ mod tests {
     fn every_listed_action_is_understood() {
         let now: ZonedDateTime = "2026-12-26T13:30:00[Asia/Dhaka]".parse().unwrap();
         let args = json!({"app": "notepad", "name": "x", "fact": "x", "number": 1, "task": "x", "project": "x", "query": "x", "question": "x", "site": "x", "url": "x", "what": "x",
-            "goal": "x", "key": "enter", "action": "start", "folder": "x", "kind": "x", "how": "x", "to": "x", "text": "x", "mode": "air"});
+            "goal": "x", "changes": [{"control": "x", "to": "1"}], "topic": "x", "key": "enter", "action": "start", "folder": "x", "kind": "x", "how": "x", "to": "x", "text": "x", "mode": "air"});
         for action in crate::live::actions().as_array().unwrap() {
             assert!(action["parameters"]["properties"].get("do").is_none(), "\"do\" already names the action itself: {action}");
             let found = plan(action["name"].as_str().unwrap(), &args, "", &now).unwrap_or_else(|_| panic!("{action}"));
@@ -576,16 +573,6 @@ mod tests {
         assert_eq!(last, "He said \"hi\" \u{2014} ok");
         assert_eq!(saying(r#"{"do":"remember","fact":"I "say" so"#), "");
         assert!(choices(true).to_string().starts_with(r#"{"anyOf":[{"type":"object","properties":{"do":"#));
-    }
-
-    #[test]
-    fn spots_claims_of_things_never_done() {
-        for lie in ["Your birthday is the fourth of May. I have noted that down.", "I've added it.", "Sure, I\u{2019}ll remind you at six.", "I have just set a reminder", "I will save that.", "Understood. I will call it the portal from now on."] {
-            assert!(claims(lie), "{lie}");
-        }
-        for fine in ["You have two tasks: write the intro and send the invoice.", "I have two ideas for you.", "I can add that if you like.", "I have not saved anything.", "I will not remember that.", "Would you like me to remind you?", "You set a reminder for six."] {
-            assert!(!claims(fine), "{fine}");
-        }
     }
 
     #[test]

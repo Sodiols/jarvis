@@ -15,6 +15,7 @@ export const look: Record<CoreState, { color: string; label: string; outer: numb
   VERIFYING: { color: "var(--color-accent)", label: "Checking the result", outer: 0, inner: 0 },
   SPEAKING: { color: "var(--color-accent)", label: "Speaking", outer: 60, inner: -60 },
   COMPLETED: { color: "var(--color-ok)", label: "Done", outer: 0, inner: 180 },
+  UNSURE: { color: "var(--color-warn)", label: "Not confirmed", outer: 20, inner: 200 },
   INTERRUPTED: { color: "var(--color-muted)", label: "Cancelled", outer: -45, inner: 45 },
   ERROR: { color: "var(--color-bad)", label: "Something needs attention", outer: -30, inner: 60 },
 };

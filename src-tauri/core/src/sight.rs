@@ -4,9 +4,9 @@ use crate::{
     desktop::{self, Window},
     google::{self, Question, Trouble},
     input::{self, Harm, How},
-    marks::Mark,
+    marks::{Mark, Shape},
     screen::{self, Item, Pixels, Seen},
-    tools::{ask_first, must_ask, text, working_window, Context, Fail, NoHands, Output},
+    tools::{ask_first, must_ask, Expected, text, working_window, Context, Fail, NoHands, Output},
 };
 use serde_json::{json, Value};
 use std::{thread::sleep, time::Duration};
@@ -118,8 +118,10 @@ pub fn mouse(args: &Value, cx: &Context) -> Result<Output, Fail> {
         let pointer = { let _pixels = Pixels::real(); screen::pointer() }.filter(|p| screen::holds(&r, *p));
         let before = screen::picture_of(&window).ok();
         input::mouse(&window, at.or(pointer).unwrap_or(middle(&r)), &how, None, steps, cx.token)?;
+        // Moving the view is all that scrolling is for, so here a picture that moved is the outcome.
         let moved = differs(&window, before, cx)?;
-        return Ok(Output::new(if moved == Some(false) { format!("I scrolled, but {name} didn't move. It may be at the end.") } else { format!("I scrolled in {name}.") }, json!({ "changed": moved })));
+        return Ok(Output::new(if moved == Some(false) { format!("I scrolled, but {name} didn't move. It may be at the end.") } else { format!("I scrolled in {name}.") },
+            json!({ "seen": moved == Some(true), "saw": if moved == Some(true) { "The window shows another part now." } else { "The window looks the same." } })));
     }
     // What the owner said yes to is a place, and it must still look the same there.
     let agreed = (args["approved"] == true).then(|| args["box"].as_array().map(|b| b.iter().filter_map(Value::as_i64).map(|n| n as i32).collect::<Vec<_>>())).flatten();
@@ -165,29 +167,37 @@ pub fn mouse(args: &Value, cx: &Context) -> Result<Output, Fail> {
         args["print"] = json!(seen.print(r));
         args["unsure"] = json!(guess);
         // Shown while the question waits, so the owner can see what is meant.
-        let _ = cx.desk.marks.show(&window, vec![Mark { rect: wide(r), label: "Here?".into() }], Box::new(|| None));
+        let _ = cx.desk.marks.show(&window, vec![Mark { rect: wide(r), shape: Shape::Box, label: "Here?".into() }], Box::new(|| None));
         let shown = Item { name: if label.is_empty() { "something I can't identify".into() } else { label }, ..spot.item };
         return Ok(ask_first("input.mouse", &args, &window, Some(&shown)));
     }
     let shown = if label.is_empty() { what.to_string() } else { label.clone() };
-    let _ = cx.desk.marks.show(&window, vec![Mark { rect: wide(&spot.item.rect), label: shown.chars().take(28).collect() }], Box::new(|| None));
+    let _ = cx.desk.marks.show(&window, vec![Mark { rect: wide(&spot.item.rect), shape: Shape::Box, label: shown.chars().take(28).collect() }], Box::new(|| None));
     (cx.panel)(&format!("at:{},{},{name}", middle(&spot.item.rect).x, middle(&spot.item.rect).y));
     sleep(Duration::from_millis(380));
     cx.desk.marks.clear();
-    let before = screen::picture_of(&window).ok();
+    let expected = Expected::before(&window, args);
     let done = input::mouse(&window, middle(&spot.item.rect), &how, to.as_ref().map(|t| middle(&t.item.rect)), steps, cx.token);
     (cx.panel)("at:");
     done?;
-    let changed = differs(&window, before, cx)?;
     let named = if shown.is_empty() { "there".to_string() } else { format!("on {shown}") };
-    let said = match how {
-        How::Move => format!("The pointer is {named}."),
-        How::Double => format!("I double-clicked {named}."),
-        How::Right => format!("I right-clicked {named}."),
-        How::Drag => format!("I dragged {} to {}.", if shown.is_empty() { "it" } else { &shown }, args["to"].as_str().unwrap_or("there")),
-        _ => format!("I clicked {named}."),
+    let mut out = match how {
+        How::Move => Output::new(format!("The pointer is {named}."), json!({ "seen": true, "saw": "Windows moved the pointer there." })),
+        _ => {
+            let did = match how {
+                How::Double => format!("I double-clicked {named}"),
+                How::Right => format!("I right-clicked {named}"),
+                How::Drag => format!("I dragged {} to {}", if shown.is_empty() { "it" } else { &shown }, args["to"].as_str().unwrap_or("there")),
+                _ => format!("I clicked {named}"),
+            };
+            expected.after(&window, did, cx)?
+        }
     };
-    Ok(Output::new(said, json!({ "label": shown, "by": spot.by, "changed": changed, "x": middle(&spot.item.rect).x, "y": middle(&spot.item.rect).y })))
+    let at = middle(&spot.item.rect);
+    for (key, value) in [("label", json!(shown)), ("by", json!(spot.by)), ("x", json!(at.x)), ("y", json!(at.y))] {
+        out.data[key] = value;
+    }
+    Ok(out)
 }
 
 pub fn middle(r: &RECT) -> POINT {

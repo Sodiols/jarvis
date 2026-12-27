@@ -163,6 +163,8 @@ export function Settings(p: SettingsProps) {
   const looks = <Looks value={config.companion_look} set={(v) => void save({ companion_look: v, google_voice: CHARACTERS.find((c) => c.id === v)!.voice })} />;
   const voiceRow = <Row title="My Google voice" about="Each character starts with one of his own. Changes from the next conversation."><Pick label="My Google voice" value={config.google_voice} set={(v) => void save({ google_voice: v })} options={VOICES.some(([v]) => v === config.google_voice) ? VOICES : [[config.google_voice, config.google_voice], ...VOICES]} />{hasKey && <div className="mt-1"><Hear voice={config.google_voice} /></div>}</Row>;
   const seeing = <Row title="Let Google see your screen without asking" about="Google explains screens better than Gemma, and finds buttons without names. While this is off, I ask you each time before anything on your screen goes to Google."><Switch label="Let Google see it without asking" on={config.screen_to_google} set={(on) => void save({ screen_to_google: on })} /></Row>;
+  const watching = <Row title="Show Google your window while we talk" about="Google then sees the window you are using as it changes, up to one picture a second, and only during a conversation. Never password managers, windows that hide themselves, or pictures that seem to show a password. I say so for as long as it lasts."><Switch label="Show Google your window while we talk" on={config.screen_live} set={(on) => void save({ screen_live: on })} /></Row>;
+  const pointer = <Row title="Pointer speed" about="How fast the mouse travels when I move it."><Pick label="Pointer speed" value={String(config.pointer_speed)} set={(v) => void save({ pointer_speed: Number(v) })} options={[["50", "Calm"], ["100", "Normal"], ["200", "Quick"], ...(["50", "100", "200"].includes(String(config.pointer_speed)) ? [] : [[String(config.pointer_speed), `${config.pointer_speed}%`] as [string, string]])]} /></Row>;
   const keys = ([["key_talk", "Talk to me", "From any program."], ["key_ask", "Type to me", "Shows me over your work, ready to type, or hides me."], ["key_open", "Open the command center", ""], ["key_stop", "Stop everything", "At once: talking, jobs, the mouse and recording."]] as const).map(([k, title, about]) => <Row key={k} title={title} about={about}><Keys label={title} value={config[k]} save={(v) => save({ [k]: v })} /></Row>);
 
   const startRow = <Row title="Start with Windows" about="I take my place on your desktop when you sign in. This window stays closed."><Switch label="Start with Windows" on={config.automatic_startup_enabled} set={(on) => void save({ automatic_startup_enabled: on })} /></Row>;
@@ -259,6 +261,8 @@ export function Settings(p: SettingsProps) {
           <Heading>Seeing your screen</Heading>
           <p className="pb-2 text-muted">I look only when you ask, and keep no pictures. Reading happens on this PC.</p>
           {seeing}
+          {watching}
+          {pointer}
           <Heading>Recording</Heading>
           <p className="pb-2 text-muted">Saved in your Videos folder, under JARVIS. Never uploaded.</p>
           <Row title="Smoothness" about="More pictures per second look smoother and use more of the processor."><Pick label="Smoothness" value={String(config.recording_frames)} set={(v) => void save({ recording_frames: Number(v) })} options={[["10", "10, lightest"], ["20", "20, balanced"], ["30", "30, smoothest"]]} /></Row>

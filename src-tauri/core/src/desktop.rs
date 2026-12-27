@@ -19,14 +19,14 @@ use windows::{
             Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
-            Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE},
+            Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT},
             Shell::{
                 BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
                 SHGetKnownFolderItem, ShellExecuteW, KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
             },
             WindowsAndMessaging::{
                 EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-                IsIconic, IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_MAXIMIZE, SW_MINIMIZE,
+                IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_MAXIMIZE, SW_MINIMIZE,
                 SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WS_EX_TOOLWINDOW,
             },
         },
@@ -389,6 +389,22 @@ pub fn show_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether JARVIS runs on the desktop the owner sees. Tests may run on another one.
+pub fn is_seen() -> bool {
+    use windows::Win32::System::{StationsAndDesktops::{CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, UOI_NAME}, Threading::GetCurrentThreadId};
+    unsafe {
+        let name = |h: windows::Win32::Foundation::HANDLE| {
+            let mut text = [0u16; 128];
+            GetUserObjectInformationW(h, UOI_NAME, Some(text.as_mut_ptr().cast()), size_of_val(&text) as u32, None).is_ok().then(|| String::from_utf16_lossy(&text).trim_end_matches('\0').to_string())
+        };
+        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(1)) else { return true };
+        let shown = name(windows::Win32::Foundation::HANDLE(input.0));
+        let _ = CloseDesktop(input);
+        let ours = GetThreadDesktop(GetCurrentThreadId()).ok().and_then(|d| name(windows::Win32::Foundation::HANDLE(d.0)));
+        shown.is_none() || ours.is_none() || shown == ours
+    }
+}
+
 /// Brings a window to the front. Returns whether Windows really did.
 pub fn focus(w: &Window) -> bool {
     let h = hwnd(w.handle);
@@ -401,7 +417,7 @@ pub fn focus(w: &Window) -> bool {
                 return true;
             }
             // Windows only lets the program that got the last input change the front window. This empty input counts.
-            SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
+            SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwExtraInfo: crate::human::OURS, ..Default::default() } } }], size_of::<INPUT>() as i32);
             let _ = SetForegroundWindow(h);
             sleep(Duration::from_millis(50));
         }
@@ -429,6 +445,7 @@ pub fn arranged(w: &Window, how: &str) -> bool {
         match how {
             "minimize" => IsIconic(h).as_bool(),
             "close" => !IsWindow(Some(h)).as_bool() || !IsWindowVisible(h).as_bool(),
+            "maximize" => IsZoomed(h).as_bool() && !IsIconic(h).as_bool(),
             _ => !IsIconic(h).as_bool(),
         }
     }
@@ -482,7 +499,8 @@ pub fn wait_for<T>(token: &Token, limit: Duration, mut check: impl FnMut() -> Op
         if Instant::now() > end {
             return Ok(None);
         }
-        sleep(Duration::from_millis(100));
+        // Quick answers are seen quickly; slow ones aren't asked for all the time.
+        sleep(Duration::from_millis(if end.saturating_duration_since(Instant::now()) + Duration::from_millis(300) > limit { 10 } else { 80 }));
     }
 }
 

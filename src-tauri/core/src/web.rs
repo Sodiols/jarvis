@@ -66,8 +66,126 @@ pub fn search(query: &str, place: &str) -> (String, &'static str) {
 
 /// The first video YouTube finds, so that it can be played and not only searched for.
 pub fn first_video(query: &str) -> Option<(String, String)> {
-    let page = agent().get(format!("https://www.youtube.com/results?search_query={}&hl=en", escape(query))).call().ok()?.into_body().with_config().limit(6 << 20).read_to_string().ok()?;
-    video_in(&page)
+    video_in(&youtube(&format!("results?search_query={}&hl=en", escape(query)))?)
+}
+
+/// A page of YouTube. Tests may point this at a pretend one on this computer.
+fn youtube(path: &str) -> Option<String> {
+    let start = std::env::var("JARVIS_YOUTUBE_ADDRESS").ok().filter(|a| a.starts_with("http://127.0.0.1:")).unwrap_or("https://www.youtube.com".into());
+    agent().get(format!("{start}/{path}")).call().ok()?.into_body().with_config().limit(6 << 20).read_to_string().ok()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Video {
+    pub id: String,
+    pub title: String,
+    pub seconds: i64,
+    /// How long ago it came out, in days, as roughly as YouTube says it.
+    pub days: Option<i64>,
+}
+
+/// The videos YouTube finds, best first, with their lengths. Live streams have none and are left out.
+pub fn videos(query: &str) -> Result<Vec<Video>, String> {
+    let page = youtube(&format!("results?search_query={}&hl=en", escape(query))).ok_or("I couldn't reach YouTube.")?;
+    let found = videos_in(&page);
+    if found.is_empty() { Err("I couldn't read YouTube's results.".into()) } else { Ok(found) }
+}
+
+fn videos_in(page: &str) -> Vec<Video> {
+    const VIDEO: &str = "\"videoRenderer\":{\"videoId\":\"";
+    let mut out: Vec<Video> = vec![];
+    for part in page.split(VIDEO).skip(1) {
+        let whole = format!("{VIDEO}{part}");
+        let Some((id, title)) = video_in(&whole) else { continue };
+        let text = |key: &str| part.find(key).and_then(|i| { let rest = &part[i..]; let from = rest.find("\"simpleText\":\"")? + 13; serde_json::Deserializer::from_str(&rest[from..]).into_iter::<String>().next()?.ok() });
+        let Some(seconds) = text("\"lengthText\":{").and_then(|t| t.split(':').try_fold(0, |all, n| Some(all * 60 + n.trim().parse::<i64>().ok()?))) else { continue };
+        let days = text("\"publishedTimeText\":{").and_then(|t| {
+            let mut words = t.split(' ').skip_while(|w| w.parse::<i64>().is_err());
+            let n: i64 = words.next()?.parse().ok()?;
+            let unit = words.next()?.trim_end_matches('s');
+            Some(match unit { "year" => n * 365, "month" => n * 30, "week" => n * 7, "day" => n, _ => 0 })
+        });
+        if !out.iter().any(|v| v.id == id) {
+            out.push(Video { id, title, seconds, days });
+        }
+    }
+    out
+}
+
+/// The language spoken in a video, from the captions YouTube makes by listening to it. None when it doesn't say.
+pub fn spoken(id: &str) -> Option<String> {
+    let page = youtube(&format!("watch?v={id}&hl=en"))?;
+    let i = page.find("\"kind\":\"asr\"")?;
+    // The code stands in the same short description, before or after the mark.
+    let around = page.get(page[..i].rfind('{').map_or(0, |b| page[..b].rfind('{').unwrap_or(b))..(i + 200).min(page.len()))?;
+    let code = around.split("\"languageCode\":\"").nth(1)?.split('"').next()?;
+    Some(code.split('-').next()?.to_lowercase())
+}
+
+const CODES: &[(&str, &str)] = &[("Bangla", "bn"), ("English", "en"), ("Hindi", "hi"), ("Urdu", "ur"), ("Arabic", "ar"), ("Spanish", "es"), ("French", "fr"), ("German", "de"), ("Tamil", "ta"), ("Japanese", "ja"), ("Korean", "ko")];
+
+/// Picks one video, with a note about anything that isn't certain. Shorts and videos about something else aren't useful.
+pub fn choose(all: Vec<Video>, topic: &str, pick: &str, under: Option<i64>, over: Option<i64>, language: Option<&str>, spoken: &dyn Fn(&str) -> Option<String>) -> Option<(Video, String)> {
+    /// Below this it is a clip or an advertisement, not something to learn from.
+    const USEFUL: i64 = 60;
+    let split = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(|w| w.trim_end_matches('s').to_string()).collect::<Vec<_>>();
+    let common = ["tutorial", "video", "the", "for", "and", "how", "best"];
+    let wanted: Vec<String> = split(topic).into_iter().filter(|w| !common.contains(&w.as_str())).collect();
+    let mut fits: Vec<Video> = all.into_iter().filter(|v| v.seconds >= USEFUL && under.is_none_or(|u| v.seconds < u) && over.is_none_or(|o| v.seconds > o))
+        .filter(|v| { let has = split(&v.title); wanted.iter().all(|w| has.contains(w)) }).collect();
+    match pick {
+        "shortest" => fits.sort_by_key(|v| v.seconds),
+        "longest" => fits.sort_by_key(|v| -v.seconds),
+        "newest" => fits.sort_by_key(|v| v.days.unwrap_or(i64::MAX)),
+        _ => {}
+    }
+    let Some(language) = language else { return fits.into_iter().next().map(|v| (v, String::new())) };
+    let code = CODES.iter().find(|(n, _)| *n == language).map_or("", |(_, c)| *c);
+    let named = |v: &Video| v.title.to_lowercase().contains(&language.to_lowercase()) || (code == "bn" && v.title.chars().any(|c| ('\u{0980}'..='\u{09FF}').contains(&c)));
+    let mut maybe = None;
+    // Each look costs a page, so only the most fitting ones are asked about.
+    for v in fits.into_iter().take(8) {
+        match spoken(&v.id) {
+            Some(c) if c == code => return Some((v, format!(". YouTube's captions say it is in {language}"))),
+            Some(_) => {}
+            None if maybe.is_none() && named(&v) => maybe = Some(v),
+            None => {}
+        }
+    }
+    maybe.map(|v| (v, format!(". Its title suggests {language}, but I couldn't confirm the language")))
+}
+
+/// Whether an address bar shows the page that was asked for. Sites add to addresses, so only what matters is compared.
+pub fn same_page(bar: &str, url: &str) -> bool {
+    let split = |u: &str| {
+        let u = u.trim().split_once("://").map_or(u.trim(), |(_, r)| r).to_string();
+        let (host, rest) = u.split_once(['/', '?']).map_or((u.as_str(), ""), |(h, r)| (h, r));
+        (host.trim_start_matches("www.").to_lowercase(), rest.to_string())
+    };
+    let ((is, at), (want, path)) = (split(bar), split(url));
+    if is != want && !is.ends_with(&format!(".{want}")) {
+        return false;
+    }
+    let part = |rest: &str, key: &str| rest.split(['?', '&', '#']).find_map(|p| p.strip_prefix(&format!("{key}=")).map(unescape));
+    for key in ["q", "search_query", "v", "search"] {
+        if let Some(want) = part(&path, key) {
+            return part(&at, key).is_some_and(|is| is.trim().eq_ignore_ascii_case(want.trim()));
+        }
+    }
+    let place = path.split(['?', '#']).next().unwrap_or("").trim_matches('/').to_lowercase();
+    at.to_lowercase().trim_matches('/').starts_with(&place)
+}
+
+fn unescape(text: &str) -> String {
+    let (mut out, mut bytes) = (vec![], text.bytes());
+    while let Some(b) = bytes.next() {
+        match b {
+            b'+' => out.push(b' '),
+            b'%' => { let hex: Vec<u8> = bytes.by_ref().take(2).collect(); out.extend(std::str::from_utf8(&hex).ok().and_then(|h| u8::from_str_radix(h, 16).ok())); }
+            b => out.push(b),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Advertisements and channels come before the first real result, so only the part that describes a video counts.
@@ -234,6 +352,34 @@ mod tests {
         assert_eq!(video_in(page), Some(("dQw4w9WgXcQ".into(), "Calm \"ambient\" mix".into())));
         for bad in ["", r#""videoRenderer":{"videoId":""#, r#""videoRenderer":{"videoId":"../../x","title""#] {
             assert_eq!(video_in(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn chooses_a_video_that_meets_every_wish() {
+        let video = |id: &str, title: &str, length: &str, ago: &str| format!(r#"{{"videoRenderer":{{"videoId":"{id}","title":{{"runs":[{{"text":"{title}"}}]}},"publishedTimeText":{{"simpleText":"{ago}"}},"lengthText":{{"accessibility":{{"label":"x"}},"simpleText":"{length}"}}}}}}"#);
+        let page = [video("aaaaaaaaaaa", "CapCut Tutorial for beginners", "12:04", "2 years ago"), video("bbbbbbbbbbb", "CapCut in 20 seconds", "0:20", "3 days ago"), video("ccccccccccc", "Cooking tutorial", "2:00", "1 day ago"),
+            video("ddddddddddd", "CapCut tutorials: color", "4:10", "1 month ago"), video("eeeeeeeeeee", "CapCut বাংলা tutorial", "6:30", "2 weeks ago"), video("fffffffffff", "CapCut long course", "1:02:03", "1 year ago")].join(",");
+        let all = videos_in(&page);
+        assert_eq!((all.len(), all[5].seconds, all[4].days), (6, 3723, Some(14)));
+        let pick = |how: &str, under, language, heard: &dyn Fn(&str) -> Option<String>| choose(all.clone(), "CapCut tutorials", how, under, None, language, heard).map(|(v, note)| (v.id[..1].to_string(), note));
+        let silent = |_: &str| None;
+        assert_eq!(pick("shortest", Some(600), None, &silent).unwrap().0, "d", "not the 20 second clip, and not the one about cooking");
+        assert_eq!(pick("longest", None, None, &silent).unwrap().0, "f");
+        let (id, note) = pick("shortest", Some(600), Some("Bangla"), &silent).unwrap();
+        assert!(id == "e" && note.contains("couldn't confirm"), "{note}");
+        let (id, note) = pick("shortest", Some(600), Some("Bangla"), &|id| Some(if id.starts_with('d') { "bn" } else { "en" }.into())).unwrap();
+        assert!(id == "d" && note.contains("captions say"), "{note}");
+        assert_eq!(pick("shortest", Some(600), Some("Bangla"), &|_| Some("en".into())), None, "none is better than a wrong one");
+    }
+
+    #[test]
+    fn tells_the_right_page_from_a_similar_one() {
+        for (bar, url) in [("youtube.com/watch?v=abc&t=3", "https://www.youtube.com/watch?v=abc"), ("https://www.google.com/search?q=react+docs&sca=1", "https://www.google.com/search?q=react%20docs"), ("github.com", "https://github.com/"), ("m.youtube.com/", "https://www.youtube.com/")] {
+            assert!(same_page(bar, url), "{bar}");
+        }
+        for (bar, url) in [("youtube.com/watch?v=abd", "https://www.youtube.com/watch?v=abc"), ("google.com/search?q=react", "https://www.google.com/search?q=react%20docs"), ("evil-github.com", "https://github.com/"), ("consent.youtube.com/m", "https://www.youtube.com/watch?v=abc"), ("", "https://github.com/")] {
+            assert!(!same_page(bar, url), "{bar}");
         }
     }
 

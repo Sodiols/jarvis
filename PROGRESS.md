@@ -2,6 +2,14 @@
 
 Last updated 2026-12-27.
 
+## V8 (committed on `jarvis-v7`, not pushed)
+
+Brief: results the owner can trust, one session for voice, typing and jobs, sight while acting, speed, a natural desktop feel.
+
+- **Checkpoint 2: Milestones 1 to 5 are built.** What was run and what wasn't is in [TEST_RESULTS.md](TEST_RESULTS.md); what is open is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+- New in the core: `truth.rs`, `session.rs`, `adjust.rs`, `human.rs`, `Turn` in `input.rs`. New ways to end: `UNVERIFIED` and `PARTIAL`; no migration needed. The reasons are in [ARCHITECTURE.md](ARCHITECTURE.md), decisions 59 to 68.
+- Found on the way and fixed: V7 could freeze completely when panels opened and closed quickly, or a shortcut was pressed at the wrong moment, because a lock was held while a window was asked something.
+
 ## V7
 
 JARVIS after three demo videos: floating panels, drawings, long jobs, five characters in three sizes, knowledge folders, hand control and live windows. All 45 things seen in the videos are in [VIDEO_FEATURE_MATRIX.md](VIDEO_FEATURE_MATRIX.md): 10 verified, 31 built and tested with a stand-in, 4 partly, none missing. **It is not finished**: see [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for what is unproven, [TEST_RESULTS.md](TEST_RESULTS.md) for what was run, and [NEXT_SESSION.md](NEXT_SESSION.md) for the next step.

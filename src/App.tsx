@@ -94,7 +94,7 @@ export function App() {
     const ok = await attempt(async () => {
       hush();
       const task = await api.submit(request);
-      setTasks((list) => mergeTask(list, task));
+      if (task) setTasks((list) => mergeTask(list, task));
     });
     setSending(false);
     return ok;
@@ -310,6 +310,8 @@ const statusText: Record<Status, [string, string]> = {
   RUNNING: ["Working", "text-accent"],
   VERIFYING: ["Checking", "text-accent"],
   COMPLETED: ["Done", "text-muted"],
+  UNVERIFIED: ["Not confirmed", "text-warn"],
+  PARTIAL: ["Partly done", "text-warn"],
   FAILED: ["Failed", "text-bad"],
   CANCELLED: ["Cancelled", "text-muted"],
   BLOCKED: ["Can't do", "text-warn"],

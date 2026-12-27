@@ -14,6 +14,10 @@ Google (live.rs, google.rs) --> Reach ---->  2. intent.rs: fixed phrases -> one 
 | Part | Job |
 |---|---|
 | `core/src/engine.rs` | The only way anything runs. Approvals, cancelling, emergency stop, concurrency limit (6) |
+| `core/src/session.rs` | The one session for voice, typing and jobs: what is being changed, its first value, what must stay, and the owner's corrections |
+| `core/src/truth.rs` | Compares an AI's words with what happened. Used for writing, speech and the history |
+| `core/src/adjust.rs` | Gives sliders, numbers and fields exact values, reads them back, and checks that nothing else moved |
+| `core/src/human.rs` | Notices the owner's own hands while JARVIS uses the mouse or keyboard |
 | `core/src/tools.rs` | The complete list of abilities, each with risk, limits, verification and rollback |
 | `core/src/intent.rs` | Phrase rules and the secret detector |
 | `core/src/ai.rs` | Runs the offline AI and speech recognition, and turns its proposals into plans |
@@ -51,7 +55,7 @@ Google (live.rs, google.rs) --> Reach ---->  2. intent.rs: fixed phrases -> one 
 | `core/src/resources.rs` | Windows readings, including JARVIS's whole process tree |
 | `src/state.ts` | What the core graphic shows, derived only from real tasks |
 
-A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL` first. It can end as `FAILED`, `CANCELLED` or `BLOCKED` (not understood). Status changes are conditional updates in the database, so an approval works once. After a crash, unfinished tasks are marked failed and never re-run.
+A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL` first. It can also end as `UNVERIFIED` (tried, but nobody saw whether it worked), `PARTIAL` (some of it is done), `FAILED`, `CANCELLED` or `BLOCKED` (not understood, or only the owner can say how to go on). Status changes are conditional updates in the database, so an approval works once. After a crash, unfinished tasks are marked failed and never re-run.
 
 ## Decisions
 
@@ -115,5 +119,15 @@ A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL`
 56. **Beside the mouse, clicks go through him**, except while something waits for an answer.
 57. **He asks only before loss**, or before speaking for the owner without being told. Everything else that was asked for just happens. See SECURITY.md.
 58. **Starting with Windows** is one value under the owner's "Run" key, which Task Manager shows. Started that way, only the companion appears.
+59. **Only an observed outcome counts as done.** That Windows took a key or a click, or that pixels changed, proves nothing. Without a stated outcome to look for, a press ends as `UNVERIFIED`, and the words for the owner say so. An AI can name the outcome in `expect`.
+60. **`Token::touch` is written down right before anything leaves JARVIS.** A failure after it is never "nothing happened", and is never tried again by itself.
+61. **Nothing starts over after an effect.** An empty answer, a lost connection or an exhausted model ends the request with the engine's own account of what was done. Google's calls are remembered by number and content across reconnects, so the same call is the same action.
+62. **Every value is absolute by the time it is sent.** "Ten less" is worked out once from what was read, so doing it again can't add up. The first value and the value before the last request are kept, because "from the original" and "no, five" mean different things.
+63. **A correction raises the session's revision.** Work of an older revision is refused right before it would send something. What was already sent is waited for and read before anything is worked out from it.
+64. **The owner's own words beat an AI's reading of them** for changes of values and choices of videos. A spoken correction is carried out from the transcript after 0.65 quiet seconds, and Google's later call for it returns the same result.
+65. **His voice waits when it is about work.** Answers to a request to do something are held until they are complete and agree with the evidence. If they don't, Windows' voice says what is true. Ordinary talk goes straight through.
+66. **One hand at a time.** `Turn` in `input.rs` is the only way to the mouse, keyboard and controls. It ends on a stop, a correction, another window in front, or the owner's own input, which is told apart by a mark on everything JARVIS sends (Raw Input, only while acting, never which key).
+67. **Fields are filled the way typing fills them, and then left.** Windows' accessibility service can show a new value that the program never heard of. The test editor's own log showed it.
+68. **The shared view is up to one picture a second**, only when the window changed, because that is what Google accepts. It isn't a video stream, and nothing calls it one.
 
 Not built, because nothing uses them yet: resuming a list of fixed steps after a restart.

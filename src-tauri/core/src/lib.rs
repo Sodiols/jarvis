@@ -1,8 +1,10 @@
 //! Everything JARVIS does, without any window or Tauri dependency, so it can be tested headless.
+pub mod adjust;
 pub mod ai;
 pub mod config;
 pub mod desktop;
 pub mod engine;
+pub mod human;
 pub mod input;
 pub mod intent;
 pub mod google;
@@ -16,9 +18,11 @@ pub mod record;
 pub mod resources;
 pub mod screen;
 pub mod secrets;
+pub mod session;
 pub mod sight;
 pub mod store;
 pub mod tools;
+pub mod truth;
 pub mod weather;
 pub mod web;
 pub mod when;

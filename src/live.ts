@@ -7,6 +7,7 @@ type Event =
   | { kind: "reconnecting" }
   | { kind: "interrupted" }
   | { kind: "said"; owner: string; jarvis: string }
+  | { kind: "instead"; text: string }
   | { kind: "ended"; message: string | null; retry: boolean };
 
 export interface Handlers {
@@ -18,12 +19,20 @@ export interface Handlers {
   spoken: (words: string) => void;
   speaking: (on: boolean) => void;
   said: (owner: string, jarvis: string) => void;
+  /** What he was about to say wasn't true. This is said instead, by the computer's own voice. */
+  instead: (text: string) => void;
   ended: (message: string | null, retry: boolean) => void;
 }
 
 export interface Call {
   /** How loud whoever is speaking is, from 0 to 1. */
   level: () => number;
+  /** Ends what he is saying, here and at once. The conversation goes on. */
+  hush: () => void;
+  /** While the computer's own voice speaks, Google must not take it for the owner. */
+  deafen: (on: boolean) => void;
+  /** Closes or opens the microphone without ending the conversation. */
+  mute: (on: boolean) => void;
   stop: () => void;
 }
 
@@ -77,6 +86,9 @@ function loudness(meter: AnalyserNode): number {
   return Math.min(1, Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length) * 6);
 }
 
+/** How loud the owner must be, and for how many pieces of sound in a row, to cut him off. */
+const BARGE = 0.22, BARGE_FOR = 3;
+
 /** Opens the microphone and a live conversation with Google. Both end together. */
 export async function goLive(on: Handlers): Promise<Call> {
   const stream = await microphone(on.asking);
@@ -84,9 +96,10 @@ export async function goLive(on: Handlers): Promise<Call> {
   const voice = new Voice(on.speaking);
   const meter = ears.createAnalyser();
   meter.fftSize = 512;
-  let over = false;
+  let over = false, muted = false, deaf = false, loud = 0, hushed = 0;
   const later = new Set<ReturnType<typeof setTimeout>>();
   const forget = () => { later.forEach(clearTimeout); later.clear(); };
+  const hush = () => { if (!voice.busy) return; forget(); voice.drop(); hushed = Date.now() + 1500; };
   const end = () => {
     if (over) return false;
     over = true;
@@ -105,10 +118,12 @@ export async function goLive(on: Handlers): Promise<Call> {
     const events = new Channel<ArrayBuffer | Event>();
     events.onmessage = (e) => {
       if (over) return;
-      if (e instanceof ArrayBuffer) voice.play(e);
+      // What still arrives of an answer that was cut off stays unheard.
+      if (e instanceof ArrayBuffer) { if (Date.now() > hushed) voice.play(e); }
       else if (e.kind === "listening") on.listening();
       else if (e.kind === "reconnecting") { forget(); voice.drop(); on.reconnecting(); }
-      else if (e.kind === "interrupted") { forget(); voice.drop(); }
+      else if (e.kind === "interrupted") { forget(); voice.drop(); hushed = 0; }
+      else if (e.kind === "instead") { forget(); voice.drop(); on.instead(e.text); }
       else if (e.kind === "said") {
         on.said(e.owner, e.jarvis);
         const timer = setTimeout(() => { later.delete(timer); on.spoken(e.jarvis); }, voice.ahead * 1000);
@@ -119,13 +134,23 @@ export async function goLive(on: Handlers): Promise<Call> {
     await api.liveStart(events);
     // One at a time, so the pieces arrive in the order they were spoken.
     let sent: Promise<unknown> = Promise.resolve();
-    tap.port.onmessage = ({ data }) => { if (!over) sent = sent.then(() => api.liveSound(new Uint8Array(data))).catch(() => {}); };
+    tap.port.onmessage = ({ data }) => {
+      if (over || muted || deaf) return;
+      // The owner speaks over him: he stops here, without waiting for Google to notice. The microphone hears him too, but
+      // softly, because his own echo is taken out.
+      loud = voice.busy && loudness(meter) > BARGE ? loud + 1 : 0;
+      if (loud >= BARGE_FOR) { loud = 0; hush(); }
+      sent = sent.then(() => api.liveSound(new Uint8Array(data))).catch(() => {});
+    };
   } catch (e) {
     end();
     throw e;
   }
   return {
-    level: () => (over ? 0 : loudness(voice.busy ? voice.meter : meter)),
+    level: () => (over ? 0 : voice.busy ? loudness(voice.meter) : muted ? 0 : loudness(meter)),
+    hush,
+    deafen(on) { deaf = on; },
+    mute(on) { muted = on; stream.getAudioTracks().forEach((t) => { t.enabled = !on; }); },
     stop() { if (end()) { void api.liveStop().catch(() => {}); on.ended(null, true); } },
   };
 }

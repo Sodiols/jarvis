@@ -1,5 +1,5 @@
 export type Status =
-  | "AWAITING_APPROVAL" | "RUNNING" | "VERIFYING" | "COMPLETED" | "FAILED" | "CANCELLED" | "BLOCKED";
+  | "AWAITING_APPROVAL" | "RUNNING" | "VERIFYING" | "COMPLETED" | "UNVERIFIED" | "PARTIAL" | "FAILED" | "CANCELLED" | "BLOCKED";
 
 export interface Task {
   id: number;
@@ -24,7 +24,7 @@ export interface Task {
 
 export type CoreState =
   | "DORMANT" | "READY" | "CONNECTING" | "LISTENING" | "UNDERSTANDING" | "THINKING" | "SEARCHING" | "READING_SCREEN"
-  | "AWAITING_AUTHORIZATION" | "EXECUTING" | "RECORDING" | "VERIFYING" | "SPEAKING" | "COMPLETED" | "INTERRUPTED" | "ERROR";
+  | "AWAITING_AUTHORIZATION" | "EXECUTING" | "RECORDING" | "VERIFYING" | "SPEAKING" | "COMPLETED" | "UNSURE" | "INTERRUPTED" | "ERROR";
 
 export const isActive = (t: Task) => t.status === "RUNNING" || t.status === "VERIFYING";
 
@@ -76,11 +76,20 @@ export function coreState(tasks: Task[], paused: boolean, sending: boolean, now:
     (a, t) => (t.completed_at && t.completed_at > (a?.completed_at ?? 0) ? t : a), undefined);
   if (!last?.completed_at || now - last.completed_at > AFTERGLOW_MS) return recording ? "RECORDING" : "READY";
   if (last.status === "COMPLETED") return "COMPLETED";
+  // Never "Done" when nobody saw it done.
+  if (last.status === "UNVERIFIED" || last.status === "PARTIAL") return "UNSURE";
   return last.status === "CANCELLED" ? "INTERRUPTED" : "ERROR";
 }
 
 /** The to-do a task has just finished or deleted, so its reminder can go from every window. */
 export const settledTodo = (t: Task) => (t.status === "COMPLETED" && (t.tool === "todo.done" || t.tool === "todo.delete") ? t.args["id"] : undefined);
+
+/** What he is doing right now and to what, short enough to read at a glance. */
+export function doing(t: Task): string {
+  const now = t.data?.["now"], items = t.data?.["items"] as { control: string; from: string; to: string }[] | undefined;
+  if (t.tool === "input.set" && isActive(t) && items?.length) return items.map((i) => `${i.control}: ${i.from} \u2192 ${i.to}`).join(", ");
+  return t.progress ?? (typeof now === "string" && now ? now : t.request);
+}
 
 /** Merges an event into the list. Late events never overwrite newer state. */
 export function mergeTask(tasks: Task[], task: Task): Task[] {

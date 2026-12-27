@@ -35,6 +35,8 @@ struct Inner {
 }
 
 impl Panels {
+    /// Never ask a window anything while holding this: the main thread answers, and it may be waiting here because a panel
+    /// has just closed. Then both wait for ever, and the whole app with them.
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -128,18 +130,20 @@ fn make(handle: &AppHandle, content: Value) -> Result<(), String> {
             return Ok(());
         }
     }
+    let mut full = None;
     if inner.list.len() >= MOST {
         let old = inner.list.iter().position(|p| !p.pinned).ok_or("There are already six pinned panels. Close one first.")?;
-        let label = inner.list.remove(old).label;
-        if let Some(w) = handle.get_webview_window(&label) {
-            let _ = w.close();
-        }
+        full = Some(inner.list.remove(old).label);
     }
     inner.next += 1;
     let label = format!("{}-{}", if kind == "web" { "web" } else { "panel" }, inner.next);
-    let taken: Vec<RECT> = inner.list.iter().map(|p| p.label.as_str()).chain(["companion"]).filter_map(|l| rect(&handle.get_webview_window(l)?)).collect();
+    let others: Vec<String> = inner.list.iter().map(|p| p.label.clone()).chain(["companion".to_string()]).collect();
     inner.list.push(Panel { label: label.clone(), content: content.clone(), pinned: kind != "answer", sized: kind != "answer", mirror: None });
     drop(inner);
+    if let Some(w) = full.and_then(|l| handle.get_webview_window(&l)) {
+        let _ = w.close();
+    }
+    let taken: Vec<RECT> = others.iter().filter_map(|l| rect(&handle.get_webview_window(l)?)).collect();
 
     let (area, scale) = working_screen(handle).ok_or("Windows lists no screen.")?;
     let (wide, high) = match kind.as_str() { "web" => (880.0, 620.0), "window" => (680.0, 430.0), "picture" => (560.0, 420.0), _ => (560.0, 300.0) };

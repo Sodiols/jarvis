@@ -14,7 +14,12 @@ pub enum Status {
     AwaitingApproval,
     Running,
     Verifying,
+    /// Done, and seen to be done.
     Completed,
+    /// Attempted, but nothing showed whether it worked.
+    Unverified,
+    /// Some of it is done, the rest isn't. A job can go on from there.
+    Partial,
     Failed,
     Cancelled,
     Blocked,
@@ -27,13 +32,15 @@ impl Status {
             Status::Running => "RUNNING",
             Status::Verifying => "VERIFYING",
             Status::Completed => "COMPLETED",
+            Status::Unverified => "UNVERIFIED",
+            Status::Partial => "PARTIAL",
             Status::Failed => "FAILED",
             Status::Cancelled => "CANCELLED",
             Status::Blocked => "BLOCKED",
         }
     }
     pub fn finished(self) -> bool {
-        matches!(self, Status::Completed | Status::Failed | Status::Cancelled | Status::Blocked)
+        !matches!(self, Status::AwaitingApproval | Status::Running | Status::Verifying)
     }
 }
 
@@ -327,12 +334,12 @@ impl Store {
 
     pub fn clear_finished_tasks(&self) -> Res<usize> {
         self.db().execute(
-            "DELETE FROM tasks WHERE status IN ('COMPLETED','FAILED','CANCELLED','BLOCKED')", []).map_err(oops)
+            "DELETE FROM tasks WHERE status NOT IN ('AWAITING_APPROVAL','RUNNING','VERIFYING')", []).map_err(oops)
     }
 
     pub fn count_finished_before(&self, id: i64) -> Res<i64> {
         self.db().query_row(
-            "SELECT count(*) FROM tasks WHERE id < ?1 AND status IN ('COMPLETED','FAILED','CANCELLED','BLOCKED')",
+            "SELECT count(*) FROM tasks WHERE id < ?1 AND status NOT IN ('AWAITING_APPROVAL','RUNNING','VERIFYING')",
             [id], |r| r.get(0)).map_err(oops)
     }
 

@@ -5,7 +5,9 @@ use crate::{
     ai,
     job::{Again, Repeats},
     live,
+    store::Status,
     tools::{Fail, Hands, Token},
+    truth::{self, Did, Ledger},
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
@@ -63,6 +65,8 @@ pub struct Thought {
     pub text: String,
     pub sources: Vec<Value>,
     pub model: &'static str,
+    /// How the request ended, judged by what its actions did and not by what the text says.
+    pub ended: Status,
 }
 
 pub struct Question<'a> {
@@ -76,6 +80,20 @@ pub struct Question<'a> {
     pub actions: Vec<Value>,
     /// How many times it may act before it has to answer.
     pub most: usize,
+}
+
+/// How hard Google should think. Quick for one clear thing; more for comparing, choosing and several steps, and when
+/// something didn't work, because that is where a quick answer goes wrong.
+pub fn effort(request: &str, trouble: usize) -> &'static str {
+    let lower = request.to_lowercase();
+    let has = |list: &[&str]| lower.split(|c: char| !c.is_alphanumeric()).any(|w| list.contains(&w));
+    let weighs = has(&["compare", "better", "best", "versus", "vs", "which", "choose", "pick", "shortest", "cheapest", "plan", "decide", "recommend", "between", "why", "debug", "difference", "each", "every", "all"]);
+    let steps = crate::intent::cuts(request).iter().filter(|(_, b)| b.split(' ').next().is_some_and(truth::is_order)).count();
+    match (trouble, weighs || steps > 1 || request.chars().count() > 400) {
+        (0, false) => "low",
+        (0, true) | (1, _) => "medium",
+        _ => "high",
+    }
 }
 
 /// Tests may point this at a pretend server on this computer. Any other address is refused, so the key only goes to Google.
@@ -126,62 +144,95 @@ impl From<Fail> for Problem {
 /// One request with one model, including everything it does before it answers.
 fn converse(q: &Question, model: &'static str, mut turns: Vec<Value>, hands: &dyn Hands, token: &Token, progress: &dyn Fn(&str)) -> Result<Thought, Problem> {
     let mut sources: Vec<Value> = vec![];
-    let mut done: Vec<String> = vec![];
+    let mut did = Ledger::default();
     let mut repeats = Repeats::default();
+    let mut request = q.request.clone();
+    // Once something was tried, starting over anywhere could do it twice. What is known is told instead.
+    let told = |did: &Ledger, sources: Vec<Value>, why: &str| {
+        let ended = truth::verdict(&did.0);
+        let text = format!("{} {why}", truth::account(&did.0)).trim().to_string();
+        Thought { text, sources, model, ended: if why.is_empty() || ended != Status::Completed { ended } else { Status::Partial } }
+    };
     for step in 0..=q.most {
+        let trouble = did.0.iter().rev().take_while(|d| d.status != Status::Completed).count();
         let mut body = json!({
             "systemInstruction": { "parts": [{ "text": q.rules }] },
             "contents": turns,
-            "generationConfig": { "maxOutputTokens": 8192, "thinkingConfig": { "thinkingLevel": "low" } },
+            "generationConfig": { "maxOutputTokens": 8192, "thinkingConfig": { "thinkingLevel": effort(&request, trouble) } },
         });
         // On the last round it has no actions left, so it has to answer.
         if !q.actions.is_empty() && step < q.most {
             body["tools"] = json!([{ "functionDeclarations": q.actions }]);
         }
-        let parts = match ask(q.key, model, &body, token, progress) {
+        // Words about work are held back until they have been compared with what happened.
+        let quiet = did.acted() || (!q.actions.is_empty() && truth::wants_action(&request));
+        let show = |text: &str| if !quiet && !truth::claims(text) { progress(text) };
+        let parts = match ask(q.key, model, &body, token, &show) {
             Ok(parts) => parts,
-            // Starting over somewhere else would do the same things twice.
-            Err(Problem::Resting(_, why) | Problem::Trouble(Trouble::Unavailable(why))) if !done.is_empty() => {
-                return Err(Fail::Error(format!("I got part of the way and then lost Google: {why}."), format!("Already done: {}", done.join(" "))).into());
+            Err(Problem::Resting(_, why) | Problem::Trouble(Trouble::Unavailable(why))) if did.acted() => {
+                return Ok(told(&did, sources, &format!("Then I lost Google ({why}), so something may be left to do.")));
             }
             Err(e) => return Err(e),
         };
+        // The owner changed their mind meanwhile, so what was just thought up is out of date.
+        if let Some(news) = hands.news() {
+            turns.push(json!({ "role": "user", "parts": [{ "text": format!("[JARVIS] Before you did anything more, the owner said: \"{news}\". What is done stays done. Change the rest of the plan to fit, and don't do what no longer applies.") }] }));
+            request = format!("{request}. {news}");
+            continue;
+        }
         let calls: Vec<Value> = parts.iter().filter_map(|p| p.get("functionCall").cloned()).collect();
         if calls.is_empty() {
             let text: String = parts.iter().filter(|p| p["thought"] != true).filter_map(|p| p["text"].as_str()).collect();
             if text.trim().is_empty() {
+                if did.acted() {
+                    return Ok(told(&did, sources, ""));
+                }
                 return Err(Problem::Resting(Duration::from_secs(60), "Google gave an empty answer".into()));
             }
-            return Ok(Thought { text: text.trim().to_string(), sources, model });
+            let (text, ended) = if q.actions.is_empty() { (text.trim().to_string(), Status::Completed) } else { truth::told(text.trim(), &request, &did.0) };
+            return Ok(Thought { text, sources, model, ended });
         }
         // Google's own words go back exactly as they came: they carry a signature it checks.
         turns.push(json!({ "role": "model", "parts": parts }));
         let mut answers = vec![];
+        let mut news = None;
         for call in &calls {
             let name = call["name"].as_str().unwrap_or("");
-            let result = match hands.act(name, &call["args"]) {
+            news = news.or_else(|| hands.news());
+            let result = if news.is_some() { "Not done. The owner has just changed the request.".to_string() } else { match did.refuse(name, &call["args"]).map_or_else(|| hands.act(name, &call["args"]), Err) {
                 Ok(id) => {
                     let (result, found) = wait(hands, id, token)?;
                     sources.extend(found);
+                    let (status, effect) = hands.ended(id);
+                    did.0.push(Did { what: Ledger::key(name, &call["args"]), result: result.clone(), status, effect });
                     result
                 }
-                Err(why) => format!("Not done. {why}"),
-            };
+                Err(why) if why.starts_with("Not done.") => why,
+                Err(why) => {
+                    did.0.push(Did { what: Ledger::key(name, &call["args"]), result: format!("Not done. {why}"), status: Status::Failed, effect: true });
+                    format!("Not done. {why}")
+                }
+            } };
             let result = match repeats.saw(name, &call["args"], &result) {
                 Again::Fine => result,
                 Again::Warn => format!("{result}\nYou have had this same result several times. Do something different, or answer."),
-                Again::Stop => return Err(Fail::Error("I was going in circles, so I stopped.".into(), if done.is_empty() { "Ask for one part of it at a time.".into() } else { format!("Already done: {}", done.join(" ")) }).into()),
+                Again::Stop if did.0.iter().any(|d| d.effect && d.status == Status::Completed) => return Ok(told(&did, sources, "Then I was going in circles, so I stopped.")),
+                Again::Stop => return Err(Fail::Error("I was going in circles, so I stopped.".into(), "Ask for one part of it at a time.".into()).into()),
             };
-            if result.starts_with("Done.") {
-                done.push(result.trim_start_matches("Done.").trim().chars().take(120).collect());
-            }
             let mut answer = json!({ "name": name, "response": { "result": result } });
             if let Some(id) = call.get("id") {
                 answer["id"] = id.clone();
             }
             answers.push(json!({ "functionResponse": answer }));
         }
+        if let Some(news) = news {
+            answers.push(json!({ "text": format!("[JARVIS] The owner said: \"{news}\". What is done stays done. Change the rest of the plan to fit.") }));
+            request = format!("{request}. {news}");
+        }
         turns.push(json!({ "role": "user", "parts": answers }));
+    }
+    if did.acted() {
+        return Ok(told(&did, sources, "Then I ran out of the steps I allow myself."));
     }
     Err(Fail::Error("That took more steps than I allow myself.".into(), "Ask for one part of it at a time.".into()).into())
 }
@@ -328,5 +379,21 @@ pub fn research(key: &str, question: &str, today: &str, token: &Token) -> Result
             // An answer without a search is only the model's memory, which must not pass as research.
             return if text.trim().is_empty() || (!searched && sources.is_empty()) { Err("Google answered without searching".into()) } else { Ok((text.trim().to_string(), sources)) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thinks_harder_only_when_it_helps() {
+        for quick in ["open Chrome", "why not", "lower the contrast by ten", "what time is it in Tokyo"] {
+            assert!(effort(quick, 0) == "low" || quick.contains("why"), "{quick}");
+        }
+        for weighty in ["compare these two laptops", "read the list, open each page, copy the title, then close it", "pick the best thumbnail"] {
+            assert_eq!(effort(weighty, 0), "medium", "{weighty}");
+        }
+        assert_eq!([effort("click save", 1), effort("click save", 2)], ["medium", "high"]);
     }
 }

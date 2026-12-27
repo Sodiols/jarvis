@@ -2,14 +2,15 @@
 use crate::{
     ai::{self, Brain},
     config::Config,
-    desktop, intent, job, knowledge,
+    desktop, input, intent, job, knowledge,
     live::{self, Input, Output},
     record,
     resources::{Monitor, Snapshot},
-    secrets,
+    screen, secrets,
+    session::{self, Heard, Session},
     store::{now_ms, Change, GoogleUse, Memory, Status, Store, Task, Todo},
-    tools::{self, Context, Desk, Fail, Hands, Token},
-    web,
+    tools::{self, Context, Desk, Fail, Hands, Proof, Risk, Token},
+    truth, web,
 };
 use serde_json::json;
 use std::{
@@ -39,7 +40,7 @@ pub enum Event<'a> {
 
 /// How a task's work ended.
 enum Done {
-    Finished(Change),
+    Finished(Status, Change),
     /// An action the AI proposed, and whether it was unsure.
     Wants(intent::Intent, bool),
 }
@@ -72,6 +73,7 @@ impl Engine {
             .map_err(|e| format!("JARVIS cannot use its data folder {}: {e}", folder.display()))?;
         let config_path = folder.join("config.json");
         let (config, config_warning) = Config::load(&config_path);
+        input::SPEED.store(config.pointer_speed, std::sync::atomic::Ordering::Relaxed);
         let store = Store::open(&folder.join("jarvis.db"))?;
         store.recover()?;
         let engine = Arc::new(Engine {
@@ -104,6 +106,11 @@ impl Engine {
         Ok(engine)
     }
 
+    /// Hands the pages he would open to somebody else, so that a test never touches the owner's browser.
+    pub fn send_pages_to(&self, pages: Option<tools::Pages>) {
+        *lock(&self.desk.pages) = pages;
+    }
+
     fn tell(&self, task: &Task) {
         (self.listener)(Event::Task(task));
     }
@@ -134,7 +141,21 @@ impl Engine {
         if intent::looks_secret(request) {
             return Err("That looks like it contains a password or key, so I did not store or run it.".into());
         }
-        let Some(plan) = self.understand(request, &config) else {
+        if origin == "owner" {
+            if let Some(task) = self.follow(request, origin)? {
+                return Ok(task);
+            }
+        }
+        let plan = self.understand(request, &config);
+        if plan.is_none() && intent::parse(request, &config.now()).is_some_and(|p| intent::swallows(p.tool, request)) {
+            let task = self.store.add_task(request, None, Status::Running, origin)?;
+            return self.finish(&task, Status::Blocked, Change {
+                error: Some("I understood the beginning of that but not all of it, so I did nothing.".into()),
+                recovery: Some("Ask for one part at a time, or switch an AI on in Settings.".into()),
+                ..Change::default()
+            });
+        }
+        let Some(plan) = plan else {
             let task = self.store.add_task(request, None, Status::Running, origin)?;
             return self.finish(&task, Status::Blocked, Change {
                 error: Some("I can't do that yet. I only understand a fixed set of requests while no AI is connected.".into()),
@@ -148,7 +169,8 @@ impl Engine {
     /// Fixed phrases first, because they are instant and work offline. Whatever they don't clearly cover goes to an AI.
     fn understand(&self, request: &str, config: &Config) -> Option<intent::Intent> {
         let chat = || (self.google_ready(config) || (config.ai_enabled && self.brain.can_think())).then(|| intent::Intent { tool: "chat", args: json!({}) });
-        let known = |text: &str| intent::parse(text, &config.now()).map(|p| tools::settle(p, &self.desk, config)).filter(|p| tools::sure(p, &self.desk));
+        // A command that would swallow the rest of the sentence, such as a search with a wish behind it, isn't understood.
+        let known = |text: &str| intent::parse(text, &config.now()).filter(|p| !intent::swallows(p.tool, text)).map(|p| tools::settle(p, &self.desk, config)).filter(|p| tools::sure(p, &self.desk));
         if let Some((steps, explain)) = self.steps(request, &known) {
             // Google reads and explains better than a list of fixed steps can.
             if explain && self.google_ready(config) {
@@ -156,7 +178,158 @@ impl Engine {
             }
             return Some(intent::Intent { tool: "steps", args: json!({ "steps": steps }) });
         }
-        known(request).or_else(chat).or_else(|| intent::parse(request, &config.now()).filter(|p| p.args["maybe"] != true))
+        known(request).or_else(chat).or_else(|| intent::parse(request, &config.now()).filter(|p| p.args["maybe"] != true && !intent::swallows(p.tool, request)))
+    }
+
+    /// Words typed into JARVIS. While he is talking with the owner they belong to that conversation, unless they are about
+    /// the work at hand or a fixed command, which are carried out right here either way. None when they went there.
+    pub fn typed(self: &Arc<Self>, request: &str) -> Result<Option<Task>, String> {
+        let talking = lock(&self.conversation).is_some();
+        let config = self.config();
+        let theirs = talking && !config.automation_paused && self.question()?.is_none() && self.session().read(request).is_none() && !session::corrects(request)
+            && self.understand(request.trim(), &config).is_none_or(|p| p.tool == "chat");
+        if theirs && self.live_text(request)? {
+            return Ok(None);
+        }
+        self.submit(request).map(Some)
+    }
+
+    /// The Stop button: ends the work at hand and his words, and nothing else. The conversation and a recording go on.
+    pub fn stop_now(&self) -> bool {
+        self.stop_current().is_some()
+    }
+
+    /// Gets to know the window in use while the owner is still asking, because browsers need a moment before they describe
+    /// their page. Only looks.
+    fn look_ahead(&self) {
+        thread::spawn(|| desktop::active().filter(|w| input::off_limits(w).is_none()).map(|w| screen::controls(&w).map_or(0, |c| c.len())));
+    }
+
+    pub fn see_through(&self, eyes: Option<tools::Eyes>) {
+        *lock(&self.desk.eyes) = eyes;
+    }
+
+    /// Shows Google the window in use while they talk, for as long as the owner's setting says so.
+    fn share_view(self: &Arc<Self>) {
+        /// The most Google accepts.
+        const APART: Duration = Duration::from_secs(1);
+        let engine = self.clone();
+        thread::spawn(move || {
+            let (mut on, mut last, mut sent) = (false, None, std::time::Instant::now() - APART);
+            while lock(&engine.conversation).is_some() {
+                let wanted = { let c = engine.config(); c.screen_live && c.cloud_processing_enabled && !c.automation_paused };
+                if wanted != on {
+                    on = wanted;
+                    last = None;
+                    (engine.listener)(Event::Panel(if on { "sight:on" } else { "sight:off" }));
+                }
+                if on && sent.elapsed() >= APART {
+                    let picture = match lock(&engine.desk.eyes).as_mut() {
+                        Some(eyes) => eyes(),
+                        None => desktop::active().and_then(|w| match screen::glimpse(&w, &mut last) { Ok(screen::Glimpse::New(jpeg)) => Some(jpeg), _ => None }),
+                    };
+                    // Asked again, because taking the picture took a moment and the owner may have switched it off meanwhile.
+                    if let Some(jpeg) = picture.filter(|_| engine.config().screen_live) {
+                        if let Some(way_in) = lock(&engine.conversation).as_ref() { let _ = way_in.send(Input::Frame(jpeg)); }
+                    }
+                    sent = std::time::Instant::now();
+                }
+                thread::sleep(Duration::from_millis(120));
+            }
+            if on {
+                (engine.listener)(Event::Panel("sight:off"));
+            }
+        });
+    }
+
+    fn session(&self) -> MutexGuard<'_, Session> {
+        lock(&self.desk.session)
+    }
+
+    /// Takes words that are about the work at hand: a change, a correction, a stop. The same for typing and talking. None
+    /// when they are about something else, which then leaves the work alone.
+    fn follow(self: &Arc<Self>, request: &str, origin: &'static str) -> Result<Option<Task>, String> {
+        let heard = {
+            let mut session = self.session();
+            // A command of its own isn't the answer to "which one?".
+            if session.asked.is_some() && intent::parse(request, &self.config().now()).is_some() {
+                session.asked = None;
+            }
+            session.read(request)
+        };
+        match heard {
+            Some(Heard::Set(mut args, correct)) => {
+                args["correct"] = json!(correct);
+                self.begin(request, &intent::Intent { tool: "input.set", args }, origin, false).map(Some)
+            }
+            Some(Heard::Find(mut args, correct)) => {
+                args["correct"] = json!(correct);
+                self.begin(request, &intent::Intent { tool: "video.find", args }, origin, false).map(Some)
+            }
+            Some(Heard::Stop) => self.stop_current().map(|what| self.note_down(request, "stop", &what, origin)).transpose(),
+            Some(Heard::Pause) => self.hold_current(true).map(|what| self.note_down(request, "pause", &what, origin)).transpose(),
+            Some(Heard::Resume) => {
+                if let Some(what) = self.hold_current(false) {
+                    return self.note_down(request, "resume", &what, origin).map(Some);
+                }
+                // What was left when the owner took over, with exact values, so nothing is counted twice.
+                let left = self.session().left.clone();
+                left.map(|mut args| { args["correct"] = json!(true); self.begin(request, &intent::Intent { tool: "input.set", args }, origin, false) }).transpose()
+            }
+            // Something an AI is planning right now. It hears about the change before its next step.
+            None if session::corrects(request) => {
+                let planning = self.store.tasks(30)?.into_iter().find(|t| !t.status.finished() && t.tool.as_deref() == Some("chat") && t.origin == "owner");
+                planning.map(|t| {
+                    self.session().news.push((t.id, request.to_string()));
+                    self.note_down(request, "change", &format!("Changing it: {request}"), origin)
+                }).transpose()
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Writes down something that was done at once, so that it shows in the history like everything else.
+    fn note_down(&self, request: &str, what: &str, said: &str, origin: &str) -> Result<Task, String> {
+        let task = self.store.add_task(request, Some(("work.control", &json!({ "do": what }), Risk::ReadOnly.text())), Status::Running, origin)?;
+        self.finish(&task, Status::Completed, Change { result: Some(said.into()), evidence: Some("Nothing more is sent for it.".into()), ..Change::default() })
+    }
+
+    /// What the owner means by "that" when they say stop or wait: the change at hand, or else whatever they asked for last
+    /// that is still going on. Recordings and the live conversation have words of their own.
+    fn current(&self) -> Vec<i64> {
+        let running = lock(&self.running);
+        let ours: Vec<i64> = self.session().tasks.iter().copied().filter(|id| running.contains_key(id)).collect();
+        if !ours.is_empty() {
+            return ours;
+        }
+        let mut all: Vec<i64> = running.keys().copied().collect();
+        drop(running);
+        all.sort_unstable();
+        // A step belongs to a longer request, and that one is what has to stop.
+        all.into_iter().rev().find(|id| self.store.task(*id).is_ok_and(|t| !matches!(t.origin.as_str(), "step" | "agent"))).into_iter().collect()
+    }
+
+    /// Stops the work at hand: its keys and clicks, its retries, its questions, and anything of it that is still to come.
+    fn stop_current(&self) -> Option<String> {
+        let current = self.current();
+        let had = { let mut s = self.session(); let left = s.left.is_some() || s.asked.is_some(); s.stop(); left };
+        for id in &current {
+            if let Some(token) = lock(&self.running).get(id) { token.cancel(); }
+        }
+        let waiting: Vec<i64> = self.store.tasks_with(Status::AwaitingApproval).unwrap_or_default();
+        for id in &waiting { let _ = self.cancel(*id); }
+        self.desk.marks.clear();
+        (self.listener)(Event::Panel("hush"));
+        (had || !current.is_empty() || !waiting.is_empty()).then(|| "Stopped.".into())
+    }
+
+    /// Makes the work at hand wait, or go on.
+    fn hold_current(&self, on: bool) -> Option<String> {
+        let current = self.current();
+        let running = lock(&self.running);
+        let held: Vec<_> = current.iter().filter_map(|id| running.get(id)).filter(|t| t.paused() != on).collect();
+        held.iter().for_each(|t| t.pause(on));
+        (!held.is_empty()).then(|| if on { "Waiting. Say \"continue\" to go on.".into() } else { "Going on.".into() })
     }
 
     /// Splits "open Chrome and search for news" into requests that are each understood, or None when it isn't such a list.
@@ -210,12 +383,40 @@ impl Engine {
         if plan.tool == "stop" {
             self.stop_work()?;
         }
+        let mut plan = intent::Intent { tool: plan.tool, args: plan.args.clone() };
+        let mut replaced = vec![];
+        if matches!(plan.tool, "input.set" | "video.find") {
+            let correct = plan.args["correct"] == true;
+            let mut session = self.session();
+            let (revision, old) = session.begin(request, correct);
+            plan.args["revision"] = json!(revision);
+            replaced = old;
+            if plan.tool == "input.set" {
+                // Then there is no "before" of the corrected request: it counts from what is there now.
+                plan.args["unstarted"] = json!(correct && session.starting);
+                session.starting = true;
+                let names: Vec<String> = plan.args["set"].as_array().into_iter().flatten().filter_map(|c| c["control"].as_str()).map(String::from).collect();
+                session.named = (!names.is_empty()).then(|| (names, std::time::Instant::now()));
+            }
+            if plan.tool == "video.find" {
+                let mut wishes = plan.args.clone();
+                if let Some(w) = wishes.as_object_mut() { w.retain(|k, _| !matches!(k.as_str(), "correct" | "revision")); }
+                session.search = Some((wishes, std::time::Instant::now()));
+            }
+        }
+        for id in replaced {
+            if let Some(token) = lock(&self.running).get(&id) { token.replace("Replaced by what you said after it."); } else { let _ = self.cancel(id); }
+        }
+        let plan = &plan;
         let ask = ask || tools::needs_approval(config.autonomy_mode, tool);
         if !ask && lock(&self.running).len() >= MAX_RUNNING {
             return Err(format!("{MAX_RUNNING} tasks are already running. Wait for one to finish or cancel it."));
         }
         let status = if ask { Status::AwaitingApproval } else { Status::Running };
         let task = self.store.add_task(request, Some((plan.tool, &plan.args, tool.risk.text())), status, origin)?;
+        if matches!(plan.tool, "input.set" | "video.find") {
+            self.session().tasks.push(task.id);
+        }
         self.tell(&task);
         if ask && origin == "agent" {
             self.note(&format!("A question is waiting on the owner's screen, and nothing goes on until they answer it: {}.", tool.description));
@@ -247,6 +448,10 @@ impl Engine {
             let done = s.steps.len() - s.open().len();
             Some(format!("{} of {} steps are done{}.", done, s.steps.len(), if s.now.is_empty() { String::new() } else { format!(", and I'm {}", s.now) }))
         };
+        if let (Some(news), Some(t)) = (what.strip_prefix("change:"), &running) {
+            self.session().news.push((t.id, news.trim().to_string()));
+            return Ok("I'll change the plan before the next step.".into());
+        }
         match (what, running, token) {
             ("pause", Some(_), Some(token)) => {
                 token.pause(true);
@@ -268,7 +473,7 @@ impl Engine {
                         self.begin(&last.request, &plan, "owner", false)?;
                         Ok("Picking the job up where it stopped.".into())
                     }
-                    _ => Ok(format!("The last job {}. {}", match last.status { Status::Completed => "is finished", Status::Cancelled => "was stopped", _ => "didn't get finished" }, last.error.clone().or_else(|| stands(&last)).unwrap_or_default())),
+                    _ => Ok(format!("The last job {}. {}", match last.status { Status::Completed => "is finished", Status::Cancelled => "was stopped", Status::Partial => "is partly done", _ => "didn't get finished" }, last.error.clone().or_else(|| stands(&last)).unwrap_or_default())),
                 }
             }
             _ => Err("No job is running.".into()),
@@ -344,6 +549,7 @@ impl Engine {
 
     /// Cancels everything that is running or waiting for an answer, and ends a live conversation.
     fn stop_work(&self) -> Result<(), String> {
+        self.session().stop();
         for token in lock(&self.running).values() {
             token.cancel();
         }
@@ -388,16 +594,38 @@ impl Engine {
             let done = catch_unwind(AssertUnwindSafe(|| engine.run(&task, &token)))
                 .unwrap_or_else(|_| Err(Fail::Error("Something broke inside JARVIS.".into(), "Try again.".into())));
             let (status, change) = match done {
-                Ok(Done::Finished(change)) => (Status::Completed, change),
+                Ok(Done::Finished(status, change)) => (status, change),
                 // The conversation led to an action. It follows the same rules as if it had been typed.
                 Ok(Done::Wants(plan, unsure)) => {
                     lock(&engine.running).remove(&task.id);
+                    // A stop that arrived in this moment must still win.
+                    if token.check().is_err() {
+                        let _ = engine.finish(&task, Status::Cancelled, Change { error: Some("Cancelled by you.".into()), ..Change::default() });
+                        return;
+                    }
                     if let Err(e) = engine.act(task.id, plan, unsure) {
                         engine.tell(&Task { status: Status::Failed, error: Some(e), ..task });
                     }
                     return;
                 }
-                Err(Fail::Cancelled) => (Status::Cancelled, Change { error: Some("Cancelled by you.".into()), ..Change::default() }),
+                Err(Fail::Cancelled) => (Status::Cancelled, Change {
+                    error: Some(token.why().unwrap_or_else(|| "Cancelled by you.".into())),
+                    recovery: token.touched().then(|| "I had already begun, so a part of it may have happened.".into()),
+                    ..Change::default()
+                }),
+                // Something was sent before it went wrong, so nobody may say that nothing happened.
+                Err(Fail::TimedOut) if token.touched() => (Status::Unverified, Change {
+                    result: Some("It took too long, and I can't tell whether it worked.".into()),
+                    evidence: Some("Something was already sent when the time ran out.".into()),
+                    recovery: Some("Look whether it happened before you ask again.".into()),
+                    ..Change::default()
+                }),
+                Err(Fail::Error(error, recovery)) if token.touched() => (Status::Unverified, Change {
+                    result: Some(error),
+                    evidence: Some("Something was already sent when this went wrong.".into()),
+                    recovery: Some(recovery),
+                    ..Change::default()
+                }),
                 Err(Fail::TimedOut) => (Status::Failed, Change {
                     error: Some("It took too long, so I stopped it.".into()),
                     recovery: Some("Try a narrower request.".into()),
@@ -406,6 +634,13 @@ impl Engine {
                 Err(Fail::Error(error, recovery)) => {
                     (Status::Failed, Change { error: Some(error), recovery: Some(recovery), ..Change::default() })
                 }
+                Err(Fail::Ask(question, help)) => (Status::Blocked, Change { error: Some(question), recovery: Some(help), ..Change::default() }),
+                Err(Fail::Taken(why)) => (if token.touched() { Status::Unverified } else { Status::Blocked }, Change {
+                    result: token.touched().then(|| why.clone()),
+                    error: (!token.touched()).then_some(why),
+                    recovery: Some("Say \"continue\" when I may go on.".into()),
+                    ..Change::default()
+                }),
             };
             lock(&engine.running).remove(&task.id);
             if let Err(e) = engine.finish(&task, status, change) {
@@ -426,7 +661,7 @@ impl Engine {
         };
         let config = self.config();
         let key = self.google_ready(&config).then(|| secrets::read(&self.key_name())).flatten();
-        let hands = Reach { engine: self, origin: "agent", request: task.request.clone(), seen: Mutex::default() };
+        let hands = Reach { engine: self, origin: "agent", request: task.request.clone(), seen: Mutex::default(), task: Some(task.id) };
         let panel = |what: &str| (self.listener)(Event::Panel(what));
         let cx = Context {
             task_id: task.id,
@@ -453,8 +688,12 @@ impl Engine {
         if let Some(t) = self.store.advance(task.id, Status::Running, Status::Verifying, Change::default())? {
             self.tell(&t);
         }
-        let evidence = tools::verify(name, &task.args, &out, &cx)?;
-        Ok(Done::Finished(Change { result: Some(out.text), data: Some(out.data), evidence: Some(evidence), ..Change::default() }))
+        let (status, said, evidence) = match tools::verify(name, &task.args, &out, &cx)? {
+            Proof::Seen(what) => (Status::Completed, out.text, what),
+            Proof::Unsure(said, why) => (Status::Unverified, said, why),
+            Proof::Partly(what) => (Status::Partial, out.text, what),
+        };
+        Ok(Done::Finished(status, Change { result: Some(said), data: Some(out.data), evidence: Some(evidence), ..Change::default() }))
     }
 
     /// Runs what the AI proposed, or asks first when the action or the autonomy mode calls for it.
@@ -528,6 +767,9 @@ impl Engine {
     /// Gets the AI ready while the owner is still speaking.
     pub fn warm(self: &Arc<Self>) {
         let config = self.config();
+        if !config.automation_paused {
+            self.look_ahead();
+        }
         if config.ai_enabled && !config.automation_paused && self.brain.can_think() {
             let engine = self.clone();
             thread::spawn(move || engine.brain.wake(&Token::new(Duration::from_secs(60))).map(|_| ()));
@@ -611,9 +853,10 @@ impl Engine {
             actions: live::actions(),
             rules: tools::fill(include_str!("live_rules.txt"), &config),
         };
+        self.share_view();
         let engine = self.clone();
         thread::spawn(move || {
-            let host = LiveHost { hands: Reach { engine: &engine, origin: "live", request: String::new(), seen: Mutex::default() }, show, spoken: Mutex::default() };
+            let host = LiveHost { hands: Reach { engine: &engine, origin: "live", request: String::new(), seen: Mutex::default(), task: None }, show, spoken: Mutex::default(), course: Mutex::default(), handled: Mutex::default(), looked: Mutex::new(std::time::Instant::now() - Duration::from_secs(9)) };
             let began = std::time::Instant::now();
             let end = live::talk(&setup, &input, &host);
             let day = engine.config().now().date().to_string();
@@ -628,7 +871,7 @@ impl Engine {
     fn outcome(&self, id: i64) -> Option<(String, bool)> {
         let task = self.store.task(id).ok()?;
         if task.tool.as_deref() == Some("job.run") && !task.status.finished() && task.status != Status::AwaitingApproval {
-            return Some(("Done. The job has started in the background. You will hear from [JARVIS] when it is finished, so talk about something else now.".into(), false));
+            return Some(("The job has started in the background, and nothing of it is done yet. You will hear from [JARVIS] when it is finished, so talk about something else now.".into(), false));
         }
         if task.status == Status::AwaitingApproval {
             return Some((String::new(), true));
@@ -654,8 +897,7 @@ impl Engine {
             (Status::Completed, _) => String::new(),
             _ => task.recovery.clone().unwrap_or_default(),
         };
-        let outcome = if task.status == Status::Completed { "Done." } else { "Not done." };
-        Some((format!("{outcome} {} {detail}", task.result.or(task.error).unwrap_or_default()).trim().to_string(), false))
+        Some((format!("{} {} {detail}", truth::heading(task.status), task.result.or(task.error).unwrap_or_default()).trim().to_string(), false))
     }
 
     pub fn hear(&self, sound: Vec<u8>) -> Result<String, String> {
@@ -668,7 +910,14 @@ impl Engine {
     fn finish(&self, task: &Task, status: Status, change: Change) -> Result<Task, String> {
         let from = self.store.task(task.id)?.status;
         let task = self.store.advance(task.id, from, status, change)?.ok_or("The task changed while finishing.")?;
+        self.session().tasks.retain(|id| *id != task.id);
         self.tell(&task);
+        // What was typed while talking belongs to the same conversation. Told quietly, so that he doesn't answer it.
+        if task.origin == "owner" && task.tool.as_deref().is_some_and(|t| t.starts_with("input.") || matches!(t, "video.find" | "work.control" | "app.open" | "web.open" | "web.search")) {
+            if let Some(way_in) = lock(&self.conversation).as_ref() {
+                let _ = way_in.send(Input::Context(format!("[JARVIS] The owner typed \"{}\". Result: {} {}", task.request, truth::heading(status), task.result.clone().or(task.error.clone()).unwrap_or_default())));
+            }
+        }
         if task.tool.as_deref() == Some("job.run") && status != Status::Cancelled {
             let how = task.result.clone().or(task.error.clone()).unwrap_or_default();
             self.note(&format!("The background job \"{}\" has ended. Tell the owner in one or two sentences: {}", task.args["goal"].as_str().unwrap_or(""), how.chars().take(1200).collect::<String>()));
@@ -704,6 +953,7 @@ impl Engine {
         if !new.cloud_processing_enabled {
             self.hang_up();
         }
+        input::SPEED.store(new.pointer_speed, std::sync::atomic::Ordering::Relaxed);
         *config = new;
         Ok(config.clone())
     }
@@ -750,6 +1000,8 @@ struct Reach<'a> {
     request: String,
     /// Whether it has read something private, and whether it has read something written by strangers.
     seen: Mutex<(bool, bool)>,
+    /// The request it works for, when that is one of the listed tasks.
+    task: Option<i64>,
 }
 
 impl Reach<'_> {
@@ -763,7 +1015,20 @@ impl Reach<'_> {
             Fail::Error(why, _) => why,
             _ => "It could not be understood.".into(),
         })?;
-        let plan = tools::settle(plan, &self.engine.desk, &config);
+        let mut plan = tools::settle(plan, &self.engine.desk, &config);
+        // "Show me where" never changes anything, whatever an AI makes of it.
+        let looks = !matches!(plan.tool, "input.press" | "input.type" | "input.key" | "input.set" | "input.select") && !(plan.tool == "input.mouse" && !matches!(plan.args["how"].as_str(), Some("move" | "scroll down" | "scroll up" | "scroll left" | "scroll right")));
+        if !looks && session::only_shows(request) {
+            return Err("The owner asked to be shown or told, not for a change. Use point_at, or explain it.".into());
+        }
+        // Their own words count more than an AI's reading of them, and mean the same as when they are typed.
+        if matches!(plan.tool, "input.set" | "video.find") {
+            match self.engine.session().read(request) {
+                Some(Heard::Set(args, correct)) if plan.tool == "input.set" => { plan.args = args; plan.args["correct"] = json!(correct); }
+                Some(Heard::Find(args, correct)) if plan.tool == "video.find" => { plan.args = args; plan.args["correct"] = json!(correct); }
+                _ => {}
+            }
+        }
         let mut seen = lock(&self.seen);
         // A hostile page could tell the AI to put what it knows about the owner into an address. So once it has read both,
         // the owner sees unknown addresses first. Searches go to fixed sites, so they can't carry anything to a stranger.
@@ -798,8 +1063,17 @@ impl Hands for Reach<'_> {
     fn job(&self, what: &str) -> Result<String, String> {
         self.engine.control_job(what)
     }
-    fn succeeded(&self, id: i64) -> bool {
-        self.engine.store.task(id).is_ok_and(|t| t.status == Status::Completed)
+    fn ended(&self, id: i64) -> (Status, bool) {
+        let Ok(task) = self.engine.store.task(id) else { return (Status::Failed, false) };
+        let effect = task.tool.as_deref().and_then(tools::find).is_some_and(|t| t.risk != Risk::ReadOnly);
+        // For a long job, having started is all that can be done here.
+        (if task.tool.as_deref() == Some("job.run") && !task.status.finished() { Status::Completed } else { task.status }, effect)
+    }
+    fn news(&self) -> Option<String> {
+        let mut session = self.engine.session();
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut session.news).into_iter().partition(|(id, _)| Some(*id) == self.task);
+        session.news = rest;
+        (!mine.is_empty()).then(|| mine.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join(". "))
     }
     fn cancel(&self, id: i64) {
         let _ = self.engine.cancel(id);
@@ -810,6 +1084,12 @@ struct LiveHost<'a, F: Fn(Output)> {
     hands: Reach<'a>,
     show: F,
     spoken: Mutex<Spoken>,
+    /// Words that may stop or correct the work at hand, and when the last of them came. The work holds still meanwhile.
+    course: Mutex<Option<(String, std::time::Instant)>>,
+    /// A sentence that was acted on, and its task, so that Google asking for the same doesn't do it twice.
+    handled: Mutex<Option<(String, i64)>>,
+    /// When he last got to know the window in use.
+    looked: Mutex<std::time::Instant>,
 }
 
 /// The owner's answer to a question, taken from what they say aloud.
@@ -834,9 +1114,48 @@ impl<F: Fn(Output)> LiveHost<'_, F> {
     }
 }
 
+impl<F: Fn(Output)> LiveHost<'_, F> {
+    /// "Actually ..." and "wait" count from the first word: nothing more is sent until the sentence is clear.
+    fn watch_course(&self, owner: &str) {
+        let mut course = lock(&self.course);
+        let same = |old: &(String, std::time::Instant)| old.0 == owner;
+        if owner.is_empty() || course.as_ref().is_some_and(same) || lock(&self.handled).as_ref().is_some_and(|h| h.0 == owner) {
+            return;
+        }
+        if owner.len() < 40 && course.is_none() && lock(&self.looked).elapsed() > Duration::from_secs(4) {
+            *lock(&self.looked) = std::time::Instant::now();
+            self.hands.engine.look_ahead();
+        }
+        if course.is_some() || session::may_change_course(owner) {
+            self.hands.engine.hold_current(true);
+            *course = Some((owner.to_string(), std::time::Instant::now()));
+        }
+    }
+
+    fn settle_course(&self) {
+        const PAUSE: Duration = Duration::from_millis(650);
+        let ready = { let mut course = lock(&self.course); if course.as_ref().is_some_and(|c| c.1.elapsed() > PAUSE) { course.take() } else { None } };
+        let Some((said, _)) = ready else { return };
+        let engine = self.hands.engine;
+        let heard = engine.session().read(&said);
+        match heard {
+            // Already waiting. The owner says when it may go on.
+            Some(Heard::Pause) => {}
+            Some(Heard::Stop | Heard::Set(_, true) | Heard::Find(_, true)) => {
+                engine.hold_current(false);
+                if let Ok(Some(task)) = engine.follow(&said, "live") {
+                    *lock(&self.handled) = Some((said, task.id));
+                }
+            }
+            _ => { engine.hold_current(false); }
+        }
+    }
+}
+
 impl<F: Fn(Output)> live::Host for LiveHost<'_, F> {
     fn output(&self, event: Output) {
         if let Output::Said { owner, .. } = &event {
+            self.watch_course(owner);
             let mut spoken = lock(&self.spoken);
             let new = owner.strip_prefix(spoken.before.as_str()).unwrap_or(owner);
             let waiting = matches!(self.hands.engine.question(), Ok(Some(_)));
@@ -852,12 +1171,28 @@ impl<F: Fn(Output)> live::Host for LiveHost<'_, F> {
 
     fn act(&self, name: &str, args: &serde_json::Value, request: &str) -> Result<i64, String> {
         lock(&self.spoken).before = request.to_string();
+        if matches!(name, "change_value" | "choose_video") {
+            // The sentence is complete once Google acts on it.
+            if let Some(at) = lock(&self.course).as_mut() { at.1 -= Duration::from_secs(2); }
+            self.settle_course();
+            if let Some((_, id)) = lock(&self.handled).as_ref().filter(|h| h.0 == request && !request.is_empty()) {
+                return Ok(*id);
+            }
+        }
         self.hands.act_for(name, args, request)
     }
 
     fn outcome(&self, id: i64) -> Option<(String, bool)> {
         self.settle_answer();
         self.hands.outcome(id)
+    }
+
+    fn ended(&self, id: i64) -> (Status, bool) {
+        self.hands.ended(id)
+    }
+
+    fn tick(&self) {
+        self.settle_course();
     }
 
     fn record(&self, owner: &str, jarvis: &str) {

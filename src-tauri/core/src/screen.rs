@@ -13,7 +13,7 @@ use windows::{
     Win32::{
         Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::{
-            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, HALFTONE, BITMAPINFO, BITMAPINFOHEADER,
             CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
         },
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
@@ -187,18 +187,22 @@ pub fn look_at(window: Window, token: &Token) -> Result<Seen, Fail> {
     let _com = Com::start(COINIT_MULTITHREADED);
     let place = desktop::place(window.handle).ok_or_else(|| Fail::Error("That window can't be seen right now.".into(), "Bring it to the front and ask again.".into()))?;
     let picture = Canvas::new(place.right - place.left, place.bottom - place.top)?;
-    {
+    let blind = {
         let _hidden = Hidden::now();
-        picture.grab(place.left, place.top)?;
-    }
+        picture.grab(place.left, place.top).err()
+    };
     token.check()?;
-    let lines = text_in(&picture, place).map_err(oops)?;
+    let lines = if blind.is_some() { vec![] } else { text_in(&picture, place).map_err(oops)? };
     token.check()?;
     // Some programs have no accessibility tree. The text above still covers them.
     let controls = controls(&window).unwrap_or_default();
+    // Without a picture, what the program says about itself is still enough to find things by name.
+    if let Some(why) = blind.as_ref().filter(|_| controls.is_empty()) {
+        return Err(why.clone().into());
+    }
     let selected = selected(&window).unwrap_or_default();
     let pointer = pointer().filter(|p| holds(&place, *p));
-    Ok(Seen { window, place, controls, lines, pointer, selected, picture: Some(picture) })
+    Ok(Seen { window, place, controls, lines, pointer, selected, picture: blind.is_none().then_some(picture) })
 }
 
 /// The mouse pointer in real pixels. The caller keeps this thread in real pixels.
@@ -267,8 +271,64 @@ pub fn picture_of(window: &Window) -> Result<Canvas, String> {
     Ok(picture)
 }
 
-/// The text in a picture, by Windows' own recogniser.
+/// Single words and numbers in a part of a window that draws its own text, enlarged, because small digits are easily missed.
+pub fn words_in(window: &Window, part: RECT) -> Result<Vec<Item>, String> {
+    const LARGER: i32 = 3;
+    let picture = {
+        let _pixels = Pixels::real();
+        let small = Canvas::new(part.right - part.left, part.bottom - part.top)?;
+        let _hidden = Hidden::now();
+        if desktop::place(window.handle).is_none() {
+            return Err("That window can't be seen right now.".into());
+        }
+        small.grab(part.left, part.top)?;
+        let large = Canvas::new(small.width * LARGER, small.height * LARGER)?;
+        unsafe {
+            SetStretchBltMode(large.dc, HALFTONE);
+            let _ = StretchBlt(large.dc, 0, 0, large.width, large.height, Some(small.dc), 0, 0, small.width, small.height, SRCCOPY);
+        }
+        large
+    };
+    let found = read_text(&picture, true).map_err(|e| e.message())?;
+    let at = |v: i32, from: i32| v / LARGER + from;
+    Ok(found.into_iter().map(|i| Item { rect: RECT { left: at(i.rect.left, part.left), top: at(i.rect.top, part.top), right: at(i.rect.right, part.left), bottom: at(i.rect.bottom, part.top) }, ..i }).collect())
+}
+
+/// How a window looks now, for showing it as it changes.
+pub enum Glimpse {
+    /// It looks the same as last time.
+    Same,
+    /// It must not be shown: it guards secrets, keeps itself from being seen, or seems to show a password or key.
+    Private,
+    New(Vec<u8>),
+}
+
+/// Looks at a window again and compares it with the last picture, which it replaces. The picture stays in memory.
+pub fn glimpse(window: &Window, last: &mut Option<(isize, Canvas)>) -> Result<Glimpse, String> {
+    let mut hidden = 0;
+    // What a program hides from pictures isn't read out in another way either.
+    if crate::input::off_limits(window).is_some() || (unsafe { GetWindowDisplayAffinity(HWND(window.handle as *mut _), &mut hidden) }.is_ok() && hidden != WDA_NONE.0) {
+        *last = None;
+        return Ok(Glimpse::Private);
+    }
+    let now = picture_of(window)?;
+    if last.as_ref().is_some_and(|(handle, old)| *handle == window.handle && changed(old, &now) < 0.0015) {
+        return Ok(Glimpse::Same);
+    }
+    let place = desktop::place(window.handle).unwrap_or_default();
+    let secret = looks_secret(&window.title) || text_in(&now, place).map_err(|e| e.message())?.iter().any(|l| looks_secret(&l.name));
+    let picture = if secret { None } else { Some(jpeg(&now).map_err(|e| e.message())?) };
+    *last = Some((window.handle, now));
+    Ok(picture.map_or(Glimpse::Private, Glimpse::New))
+}
+
+/// The text in a picture, line by line, by Windows' own recogniser.
 fn text_in(picture: &Canvas, place: RECT) -> windows::core::Result<Vec<Item>> {
+    let shift = |r: RECT| RECT { left: r.left + place.left, top: r.top + place.top, right: r.right + place.left, bottom: r.bottom + place.top };
+    Ok(read_text(picture, false)?.into_iter().map(|i| Item { rect: shift(i.rect), ..i }).collect())
+}
+
+fn read_text(picture: &Canvas, single: bool) -> windows::core::Result<Vec<Item>> {
     let limit = OcrEngine::MaxImageDimension()? as i32;
     let english = windows::Globalization::Language::CreateLanguage(&"en-US".into())?;
     let engine = OcrEngine::TryCreateFromLanguage(&english).or_else(|_| OcrEngine::TryCreateFromUserProfileLanguages())?;
@@ -283,13 +343,19 @@ fn text_in(picture: &Canvas, place: RECT) -> windows::core::Result<Vec<Item>> {
         let mut r = RECT { left: i32::MAX, top: i32::MAX, right: 0, bottom: 0 };
         for word in line.Words()? {
             let b = word.BoundingRect()?;
+            if single {
+                let rect = RECT { left: b.X as i32, top: b.Y as i32, right: (b.X + b.Width) as i32, bottom: (b.Y + b.Height) as i32 };
+                lines.push(Item { name: word.Text()?.to_string(), kind: "", rect });
+                continue;
+            }
             r.left = r.left.min(b.X as i32);
             r.top = r.top.min(b.Y as i32);
             r.right = r.right.max((b.X + b.Width) as i32);
             r.bottom = r.bottom.max((b.Y + b.Height) as i32);
         }
-        let rect = RECT { left: r.left + place.left, top: r.top + place.top, right: r.right + place.left, bottom: r.bottom + place.top };
-        lines.push(Item { name: line.Text()?.to_string(), kind: "", rect });
+        if !single {
+            lines.push(Item { name: line.Text()?.to_string(), kind: "", rect: r });
+        }
     }
     Ok(lines)
 }
@@ -305,6 +371,8 @@ fn kind(id: UIA_CONTROLTYPE_ID) -> &'static str {
         UIA_RadioButtonControlTypeId => "option",
         UIA_ComboBoxControlTypeId => "list",
         UIA_EditControlTypeId => "field",
+        UIA_SliderControlTypeId => "slider",
+        UIA_SpinnerControlTypeId => "number",
         UIA_ListItemControlTypeId | UIA_TreeItemControlTypeId => "item",
         UIA_ImageControlTypeId => "image",
         UIA_TextControlTypeId => "text",
@@ -322,6 +390,30 @@ pub fn automation() -> windows::core::Result<IUIAutomation> {
         }
         Ok(automation)
     }
+}
+
+/// What a browser's address bar says. Nothing else that is written in a field is read here.
+pub fn address(window: &Window) -> Option<String> {
+    let _com = Com::start(COINIT_MULTITHREADED);
+    unsafe {
+        let automation = automation().ok()?;
+        let field = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_EditControlTypeId.0.into()).ok()?;
+        let all = automation.ElementFromHandle(HWND(window.handle as *mut _)).ok()?.FindAll(TreeScope_Descendants, &field).ok()?;
+        (0..all.Length().ok()?.min(12)).filter_map(|i| all.GetElement(i).ok()).find(|e| e.CurrentName().is_ok_and(|n| n.to_string().to_lowercase().contains("address")))
+            .and_then(|e| e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok()).map(|v| v.to_string()).filter(|v| !v.is_empty())
+    }
+}
+
+/// Whether a window shows some words: in its title, on a control, or as text it draws itself.
+pub fn shows(window: &Window, words: &str) -> bool {
+    let flat = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let wanted = flat(words);
+    let has = |t: &str| format!(" {} ", flat(t)).contains(&format!(" {wanted} "));
+    let title = desktop::windows().into_iter().find(|w| w.handle == window.handle).map_or(String::new(), |w| w.title);
+    let named = controls(window).unwrap_or_default();
+    has(&title) || named.iter().any(|c| has(&c.name))
+        // Programs with a proper description of themselves need no reading of the picture.
+        || (named.iter().filter(|c| c.kind == "text").count() < 3 && look_at(window.clone(), &Token::new(std::time::Duration::from_secs(6))).is_ok_and(|s| s.lines.iter().any(|l| has(&l.name))))
 }
 
 /// The named controls a window shows. Reads names only, never what was typed into a field.

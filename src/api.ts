@@ -13,6 +13,8 @@ export interface Config {
   memory_enabled: boolean;
   answer_mode: "both" | "speak" | "write";
   screen_to_google: boolean;
+  screen_live: boolean;
+  pointer_speed: number;
   companion_place: string;
   companion_stays: boolean;
   companion_look: Look;
@@ -142,7 +144,10 @@ export const api = {
   handMouse: (x: number, y: number, act: string) => invoke<[number, number]>("hand_mouse", { x, y, act }),
   companionHold: (on: boolean) => invoke<void>("companion_hold", { on }),
   boot: () => invoke<Boot>("boot"),
-  submit: (request: string) => invoke<Task>("submit", { request }),
+  /** Null when the words went into the conversation that is going on. */
+  submit: (request: string) => invoke<Task | null>("submit", { request }),
+  /** Stops what he is doing right now, and nothing else. */
+  stopNow: () => invoke<boolean>("stop_now"),
   decide: (id: number, approved: boolean) => invoke<Task>("decide", { id, approved }),
   cancel: (id: number) => invoke<void>("cancel", { id }),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),

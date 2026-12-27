@@ -1,17 +1,22 @@
 # Start here
 
-Goal: [PROJECT_GOAL.md](PROJECT_GOAL.md). Checklist, feature by feature: [VIDEO_FEATURE_MATRIX.md](VIDEO_FEATURE_MATRIX.md). V7 is built and runs, but it is not finished: most of it has been tried only with a pretend Google and a filmed pair of hands.
+V8 is committed on `jarvis-v7`, not pushed and not installed. What it is for: results the owner can trust, and one session for voice, typing and jobs. State: [PROGRESS.md](PROGRESS.md). What was run: [TEST_RESULTS.md](TEST_RESULTS.md). What is open: [KNOWN_ISSUES.md](KNOWN_ISSUES.md). Why it is built this way: [ARCHITECTURE.md](ARCHITECTURE.md), decisions 59 to 68.
 
-## Still to do
+## Checks
 
-1. Run `npm run test:app` twice more. It needs a quiet desktop and speaks aloud. Tests on the real screen must check that a window is their own before they picture or click it.
-2. What is unproven is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and what was run in [TEST_RESULTS.md](TEST_RESULTS.md).
-3. Look at what the hand window leaves in memory after it closes (about 85 MB).
+| What | How |
+|---|---|
+| Interface | `node --test tests/*.test.ts` and `npx tsc --noEmit` |
+| Core | `cargo test --manifest-path src-tauri/Cargo.toml -p jarvis-core` |
+| Real windows, on a desktop nobody sees | `src-tauri/core/tests/desk.sh editor` |
+| The app, on a desktop nobody sees | `tests/v8.sh`, then `tests/v8.sh tests/loop.e2e.mjs` |
+| Real mouse and screen, while nobody needs the computer | `cargo test ... --test screen -- --ignored --test-threads=1` with `JARVIS_EDITOR` set to `src-tauri/target/v8/Editor.exe` |
+| V7's app test | `JARVIS_HIDDEN=1 JARVIS_ONLY=1,2,3,5,6 node tests/v7.e2e.mjs`. Never two parts at once: they share shortcuts |
 
-## Only the owner can try
+The release build is `src-tauri/target/try/release/jarvis.exe`. It was built from exactly these files.
 
-The real Google key and voice, a person in front of the camera, CapCut, Canva, Google Docs and YouTube Studio.
+## Next
 
-## The app test
-
-`tests/v7.e2e.mjs` takes `JARVIS_EXE`, `JARVIS_CAMERA` (a .y4m film), `JARVIS_HIDDEN=1` (leaves out what needs a real screen) and `JARVIS_ONLY` (parts, such as `1,5`). Parts 8, 8h, 8p (memory and processor), 9 (stands still for a click) and 10 (first start) run only when named.
+1. The owner's five minutes (end of TEST_RESULTS.md), with the real key and CapCut.
+2. `npm run test:app`, with the installed JARVIS closed. It was not run for V8.
+3. Whatever those two show. Likely first: how CapCut takes a number, and the loudness for cutting him off.

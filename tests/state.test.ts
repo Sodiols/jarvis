@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wav } from "../src/mic.ts";
-import { AFTERGLOW_MS, aloud, coreState, mergeTask, ready, type Status, type Task } from "../src/state.ts";
+import { AFTERGLOW_MS, aloud, coreState, doing, mergeTask, ready, type Status, type Task } from "../src/state.ts";
 import { exchange, pieces } from "../src/text.ts";
 
 const task = (id: number, status: Status, at = 0): Task => ({
   id, status, request: "", tool: null, args: {}, risk: null, progress: null, result: null, data: null,
   evidence: null, error: null, recovery: null, created_at: 0, started_at: null, updated_at: at,
-  origin: "owner", completed_at: ["COMPLETED", "FAILED", "CANCELLED", "BLOCKED"].includes(status) ? at : null,
+  origin: "owner", completed_at: !["AWAITING_APPROVAL", "RUNNING", "VERIFYING"].includes(status) ? at : null,
 });
 
 test("the core shows only what is really happening", () => {
@@ -82,4 +82,17 @@ test("code and diagrams keep every character and step", () => {
   assert.equal(pieces(code).map(([, t]) => t).join(""), code);
   assert.deepEqual(pieces("return 1").map(([k]) => k), ["word", "", "number"]);
   assert.deepEqual(exchange("Browser -> Server: GET /users\nServer --> Database\nnonsense"), { parts: ["Browser", "Server", "Database"], steps: [{ from: "Browser", to: "Server", text: "GET /users" }, { from: "Server", to: "Database", text: "" }] });
+});
+
+test("what nobody saw done is never shown as done", () => {
+  assert.equal(coreState([task(1, "UNVERIFIED", 100)], false, false, 100), "UNSURE");
+  assert.equal(coreState([task(1, "PARTIAL", 100)], false, false, 100), "UNSURE");
+  assert.equal(aloud({ tool: "input.press", result: "I pressed Apply, but the value is still 30.", error: null, progress: null }), "I pressed Apply, but the value is still 30.");
+});
+
+test("the action and its target fit in one glance", () => {
+  const change = { ...task(1, "RUNNING"), tool: "input.set", request: "lower it", data: { items: [{ control: "Contrast", from: "30", to: "25" }], now: "changing" } };
+  assert.equal(doing(change), "Contrast: 30 \u2192 25");
+  assert.equal(doing({ ...task(1, "RUNNING"), request: "open Chrome" }), "open Chrome");
+  assert.equal(doing({ ...task(1, "RUNNING"), request: "x", progress: "looking on YouTube" }), "looking on YouTube");
 });

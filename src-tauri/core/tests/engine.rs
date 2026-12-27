@@ -1,82 +1,7 @@
 //! Drives the real gateway, database, file system and Windows readings. Nothing is mocked.
-use jarvis_core::{
-    config::{Autonomy, Config},
-    engine::{Engine, Event},
-    store::{Status, Task},
-};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::{atomic::{AtomicU32, Ordering}, mpsc, Arc, Mutex},
-    time::{Duration, Instant},
-};
-
-struct Rig {
-    dir: PathBuf,
-    engine: Arc<Engine>,
-    events: Mutex<mpsc::Receiver<Task>>,
-}
-
-static NEXT: AtomicU32 = AtomicU32::new(0);
-
-fn open(dir: &Path) -> (Arc<Engine>, mpsc::Receiver<Task>) {
-    let (tx, rx) = mpsc::channel();
-    let tx = Mutex::new(tx);
-    let engine = Engine::open(dir, Box::new(move |e| {
-        if let Event::Task(t) = e {
-            let _ = tx.lock().unwrap().send(t.clone());
-        }
-    })).unwrap();
-    (engine, rx)
-}
-
-impl Rig {
-    fn new() -> Rig {
-        let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("jarvis-test-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let (engine, rx) = open(&dir);
-        let rig = Rig { dir, engine, events: Mutex::new(rx) };
-        // Fixed phrases only, so results never depend on what the AI feels like saying.
-        rig.configure(|c| c.ai_enabled = false);
-        rig
-    }
-    fn files(&self, count: usize) {
-        let root = self.dir.join("files");
-        for i in 0..count {
-            let folder = root.join(format!("d{}", i / 500));
-            fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join(format!("note-{i}.txt")), "").unwrap();
-        }
-        self.configure(|c| c.approved_folders = vec![root.display().to_string()]);
-    }
-    fn configure(&self, edit: impl FnOnce(&mut Config)) {
-        let mut c = self.engine.config();
-        edit(&mut c);
-        self.engine.set_config(c).unwrap();
-    }
-    fn wait(&self, id: i64) -> Task {
-        let end = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < end {
-            if let Ok(t) = self.events.lock().unwrap().recv_timeout(Duration::from_secs(1)) {
-                if t.id == id && t.status.finished() {
-                    return t;
-                }
-            }
-        }
-        panic!("task {id} never finished");
-    }
-    fn ask(&self, text: &str) -> Task {
-        let t = self.engine.submit(text).unwrap();
-        self.wait(t.id)
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
+mod rig;
+use jarvis_core::config::Autonomy;
+use rig::*;
 
 #[test]
 fn status_is_real_and_verified() {
@@ -472,28 +397,6 @@ fn hears_spoken_words_and_silence() {
     assert!(rig.engine.hear(sound).is_err(), "paused means not listening");
 }
 
-/// Google's side of a conversation, played by this test on this computer.
-type Google = tungstenite::WebSocket<std::net::TcpStream>;
-
-fn tell(google: &mut Google, message: serde_json::Value) {
-    // The real service sends its JSON in binary frames.
-    google.send(tungstenite::Message::binary(message.to_string().into_bytes())).unwrap();
-}
-
-/// The next message that isn't microphone sound.
-fn next(google: &mut Google) -> serde_json::Value {
-    loop {
-        let message: serde_json::Value = serde_json::from_slice(&google.read().unwrap().into_data()).unwrap();
-        if message["realtimeInput"].get("audio").is_none() {
-            return message;
-        }
-    }
-}
-
-fn result(message: &serde_json::Value) -> String {
-    message["toolResponse"]["functionResponses"][0]["response"]["result"].as_str().unwrap_or_else(|| panic!("{message}")).to_string()
-}
-
 #[test]
 fn talks_through_google_without_giving_it_control() {
     use jarvis_core::live::{End, Output};
@@ -519,6 +422,7 @@ fn talks_through_google_without_giving_it_control() {
             Output::Sound(s) => format!("sound {s:?}"),
             Output::Interrupted => "interrupted".into(),
             Output::Said { owner, jarvis } => format!("{owner} | {jarvis}"),
+            Output::Instead(said) => format!("instead {said}"),
         });
     };
     rig.engine.go_live(show, move |e| end_tx.send(e).unwrap()).unwrap();
@@ -616,6 +520,7 @@ fn a_long_conversation_survives_google_reconnecting_and_stops_when_paused() {
         fn act(&self, _: &str, _: &serde_json::Value, _: &str) -> Result<i64, String> { Err("no".into()) }
         fn outcome(&self, _: i64) -> Option<(String, bool)> { None }
         fn record(&self, _: &str, _: &str) {}
+        fn ended(&self, _: i64) -> (Status, bool) { (Status::Failed, false) }
     }
     let (way_in, input) = mpsc::channel();
     let talk = std::thread::spawn(move || jarvis_core::live::talk(&setup, &input, &Nobody));
@@ -657,6 +562,7 @@ fn a_broken_connection_is_made_again_and_news_waits_for_silence() {
         fn act(&self, _: &str, _: &serde_json::Value, _: &str) -> Result<i64, String> { Ok(7) }
         fn outcome(&self, _: i64) -> Option<(String, bool)> { None }
         fn record(&self, _: &str, _: &str) {}
+        fn ended(&self, _: i64) -> (Status, bool) { (Status::Failed, false) }
     }
     let (way_in, input) = mpsc::channel();
     let (tx, seen) = mpsc::channel();
@@ -688,43 +594,6 @@ fn a_broken_connection_is_made_again_and_news_waits_for_silence() {
     let seen: Vec<_> = seen.try_iter().filter(|s| *s != "other").collect();
     assert_eq!(seen[..5], ["listening", "interrupted", "reconnecting", "listening", "reconnecting"], "{seen:?}");
 }
-
-/// A pretend Google for typed requests: answers each request with the next of these, and keeps what it was sent.
-fn typed_google(answers: Vec<(u16, String)>) -> Arc<Mutex<Vec<(String, serde_json::Value)>>> {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    std::env::set_var("JARVIS_GOOGLE_ADDRESS", format!("http://{}", server.local_addr().unwrap()));
-    let asked = Arc::new(Mutex::new(vec![]));
-    let kept = asked.clone();
-    std::thread::spawn(move || {
-        for (code, body) in answers {
-            let mut stream = server.accept().unwrap().0;
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let (mut head, mut size) = (String::new(), 0);
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
-                    size = n.trim().parse().unwrap();
-                }
-                if line == "\r\n" { break }
-                head += &line;
-            }
-            let mut sent = vec![0; size];
-            reader.read_exact(&mut sent).unwrap();
-            kept.lock().unwrap().push((head, serde_json::from_slice(&sent).unwrap()));
-            write!(stream, "HTTP/1.1 {code} X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-        }
-    });
-    asked
-}
-
-fn says(parts: serde_json::Value) -> (u16, String) {
-    (200, format!("data: {}\r\n\r\n", serde_json::json!({"candidates": [{"content": {"role": "model", "parts": parts}}]})))
-}
-
-/// Both tests of Google share its address through the environment, so they can't run at the same time.
-static ONE_GOOGLE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn typed_requests_use_google_for_several_steps_and_keep_the_rules() {
@@ -852,10 +721,6 @@ fn looks_things_up_with_sources_and_never_leaks_what_it_knows() {
     rig.engine.set_google_key(None).unwrap();
 }
 
-fn calls(all: &[(&str, serde_json::Value)]) -> (u16, String) {
-    says(all.iter().map(|(name, args)| serde_json::json!({"functionCall": {"name": name, "args": args}})).collect())
-}
-
 /// The whole life of a long job, with a pretend Google: more than eight actions, trouble on the way, pausing, honesty.
 #[test]
 fn a_long_job_plans_survives_trouble_and_reports_honestly() {
@@ -886,7 +751,7 @@ fn a_long_job_plans_survives_trouble_and_reports_honestly() {
     assert_eq!(rig.engine.submit("system status").unwrap().status, Status::Running);
     assert!(rig.engine.submit("start a job to do one more thing").unwrap_err().contains("already running"));
     let t = rig.wait(id);
-    assert_eq!(t.status, Status::Completed, "{t:?}");
+    assert_eq!(t.status, Status::Partial, "a step is still open: {t:?}");
     let text = t.result.unwrap();
     assert!(text.contains("All twelve") && text.contains("Not confirmed as done") && text.contains("- Check the list") && text.contains("Add the things: thing 1 to thing 12"), "{text}");
     assert!(t.evidence.unwrap().starts_with("1 of 2 steps"));
@@ -937,7 +802,7 @@ fn a_job_can_be_paused_stopped_and_picked_up_after_a_restart() {
     rig.engine = engine;
     rig.events = Mutex::new(events);
     let asked = typed_google(vec![
-        calls(&[("step_done", json!({"number": 2, "seen": "also there"}))]),
+        calls(&[("list_tasks", json!({})), ("step_done", json!({"number": 2, "seen": "also there"}))]),
         calls(&[("job_finished", json!({"summary": "Both things are done."}))]),
     ]);
     assert!(rig.ask("continue what you were doing").result.unwrap().contains("where it stopped"));
@@ -1062,7 +927,7 @@ fn looking_back_and_the_new_abilities_follow_the_rules() {
 
 #[test]
 fn what_the_owner_asks_for_happens_and_only_loss_is_asked_about() {
-    use jarvis_core::{config::Autonomy, tools};
+    use jarvis_core::tools;
     let asks = |mode| tools::TOOLS.iter().filter(|t| tools::needs_approval(mode, t)).map(|t| t.name).collect::<Vec<_>>();
     assert_eq!(asks(Autonomy::Balanced), ["memory.forget", "todo.delete", "history.clear"]);
     // "Ask before every change" still does.
@@ -1074,6 +939,7 @@ fn what_the_owner_asks_for_happens_and_only_loss_is_asked_about() {
 #[ignore = "opens apps and pages on the desktop"]
 fn works_the_real_desktop() {
     let rig = Rig::new();
+    rig.engine.send_pages_to(None);
     let (loud, off) = jarvis_core::desktop::volume(None, None).unwrap();
     for text in ["Hey JARVIS, open Calculator.", "minimize calculator", "I need the calculator", "JARVIS, open Chrome.", "Search Google for the latest React documentation.",
         "What is on my screen?", "where is the address bar", "remove the highlights", "open Chrome and search for tauri overlay window", "open downloads", "Could you open Visual Studio Code for me?", "set the volume to 30"] {
@@ -1139,6 +1005,11 @@ public class P : Form {
     child
 }
 
+/// It was carried out. Whether that did what was wanted, only the window can show; a press alone never says so.
+fn went(t: Task) -> bool {
+    matches!(t.status, Status::Completed | Status::Unverified | Status::Partial)
+}
+
 /// Presses and types in a window made for this: add `-- --ignored presses --nocapture` to the core tests.
 #[test]
 #[ignore = "opens a window and uses the keyboard for a few seconds"]
@@ -1168,7 +1039,7 @@ fn presses_and_types_in_a_real_window() {
         t
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        assert_eq!(run("click the count up button").status, Status::Completed);
+        assert!(went(run("click the count up button")));
         assert!(shows("counted 1"), "pressed exactly once");
         // Harm waits for a yes, whoever asks, and a no means no.
         let t = run("press delete everything");
@@ -1177,11 +1048,11 @@ fn presses_and_types_in_a_real_window() {
         assert!(!shows("deleted"));
         let t = run("press delete everything");
         rig.engine.decide(t.id, true).unwrap();
-        assert_eq!(settle(t.id).status, Status::Completed);
+        assert!(went(settle(t.id)));
         assert!(shows("deleted"));
         // Two that fit are numbered instead of guessed.
         assert_eq!(run("click show").status, Status::Failed);
-        assert_eq!(run("click number 2").status, Status::Completed);
+        assert!(went(run("click number 2")));
         assert!(shows("right") != shows("left"));
         assert_eq!(run("click greyed").status, Status::Failed);
         assert!(run("tick remember me").result.unwrap().contains("on now"));
@@ -1193,11 +1064,11 @@ fn presses_and_types_in_a_real_window() {
         let t = run("type 1234 into the your pin field");
         assert!(t.error.unwrap().contains("password field"));
         let t = run("type first part into the notes field and press enter");
-        assert_eq!((t.tool.as_deref(), t.status), (Some("steps"), Status::Completed), "{t:?}");
+        assert!(t.tool.as_deref() == Some("steps") && went(t));
         assert_eq!(run("press win r").status, Status::Failed);
         // Several lines go in at once, exactly as they are, and what was copied before is still there.
         jarvis_core::input::type_text(&window, "copied before", Some("Search box"), &jarvis_core::tools::Token::new(Duration::from_secs(9))).unwrap();
-        assert_eq!(run("press select all").status, Status::Completed);
+        assert!(went(run("press select all")));
         assert_eq!(run("press copy").status, Status::Completed);
         assert!(jarvis_core::input::clipboard().is_some_and(|c| c.contains("copied before")), "nothing was copied");
         let code = "function find(list) {\n    if (!list) {\n        return -1;\n    }\n}";
@@ -1208,8 +1079,8 @@ fn presses_and_types_in_a_real_window() {
 
         // Google presses and types what the owner asked for without a question, except where something would be deleted.
         let asked = typed_google(vec![
-            says(json!([{"functionCall": {"name": "press_button", "args": {"name": "Count up"}}}])),
-            says(json!([{"functionCall": {"name": "press_button", "args": {"name": "Count up"}}}])),
+            says(json!([{"functionCall": {"name": "press_button", "args": {"name": "Count up", "expect": "counted 2"}}}])),
+            says(json!([{"functionCall": {"name": "press_button", "args": {"name": "Count up", "expect": "counted 3"}}}])),
             says(json!([{"functionCall": {"name": "press_button", "args": {"name": "Delete everything", "approved": true}}}])),
             says(json!([{"functionCall": {"name": "type_text", "args": {"text": "secret plan", "into": "Notes"}}}])),
             says(json!([{"text": "Done what I could."}])),
@@ -1228,7 +1099,7 @@ fn presses_and_types_in_a_real_window() {
         assert_eq!(second.args["label"].as_str(), Some("Delete everything"), "a harmful press always asks");
         assert!(shows("counted 3"), "the harmless presses needed no yes");
         rig.engine.submit("no").unwrap();
-        assert_eq!(settle(id).status, Status::Completed);
+        assert!(went(settle(id)));
         assert_eq!(asked.lock().unwrap().len(), 5);
 
         // One yes to showing the screen counts for a while, and what the owner said in so many words needs none.
@@ -1250,7 +1121,7 @@ fn presses_and_types_in_a_real_window() {
         assert_eq!(last.args["label"].as_str(), Some("Delete everything"), "harm asks even when the owner said it, in case it was misheard");
         assert!(shows("left"));
         rig.engine.decide(last.id, false).unwrap();
-        assert_eq!(settle(id).status, Status::Completed);
+        assert!(went(settle(id)));
         assert_eq!(asked.lock().unwrap().len(), 8);
         rig.engine.set_google_key(None).unwrap();
     }));
@@ -1284,9 +1155,9 @@ fn a_job_works_in_its_own_window_and_gives_the_owners_back() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // The words are in the request, so these harmless presses need no yes.
         typed_google(vec![
-            calls(&[("plan_steps", json!({"steps": ["Count"]})), ("press_button", json!({"name": "Count up"}))]),
+            calls(&[("plan_steps", json!({"steps": ["Count"]})), ("press_button", json!({"name": "Count up", "expect": "counted 1"}))]),
             calls(&[("wait", json!({"seconds": 2}))]),
-            calls(&[("press_button", json!({"name": "Count up"})), ("step_done", json!({"number": 1, "seen": "counted 2"}))]),
+            calls(&[("press_button", json!({"name": "Count up", "expect": "counted 2"})), ("step_done", json!({"number": 1, "seen": "counted 2"}))]),
             calls(&[("job_finished", json!({"summary": "Counted to two."}))]),
         ]);
         rig.engine.set_google_key(Some("pretend-key-000000000011")).unwrap();
@@ -1394,28 +1265,26 @@ public class P : Form {
         assert_eq!(asked.lock().unwrap().len(), 0, "nothing was shown before the yes");
         rig.engine.decide(t.id, true).unwrap();
         let t = settle(t.id);
-        assert_eq!((t.status, log().name.as_str()), (Status::Completed, "click red"), "{t:?}");
-        assert_eq!(run("double click the green circle").status, Status::Completed);
+        assert!(log().name == "click red" && went(t.clone()), "{t:?}");
+        assert!(went(run("double click the green circle")));
         assert_eq!(log().name, "double green");
         // Not sure what it does, so it is marked and asked about, and the yes covers exactly that place.
         let t = run("click the round thing");
         assert_eq!((t.status, t.args["unsure"].as_bool()), (Status::AwaitingApproval, Some(true)), "{t:?}");
         rig.engine.decide(t.id, true).unwrap();
-        assert_eq!((settle(t.id).status, log().name.as_str()), (Status::Completed, "click green"));
+        assert!(went(settle(t.id)) && log().name == "click green");
         // Dragging, with the place to drop it found the same way.
         let t = run("drag the red square to the right");
-        assert_eq!((t.status, log().name.as_str()), (Status::Completed, "dropped red"), "{t:?}");
-        assert!(t.evidence.unwrap().contains("different"));
+        assert!(log().name == "dropped red" && went(t.clone()), "{t:?}");
         // The pointer is where the drag ended, so "this" is the square.
         let t = run("right click this");
-        assert_eq!((t.status, log().name.as_str()), (Status::Completed, "right red"), "{t:?}");
+        assert!(log().name == "right red" && went(t.clone()), "{t:?}");
         let t = run("click the unicorn");
         assert_eq!(t.status, Status::Failed);
         assert_eq!(asked.lock().unwrap().len(), 6);
         assert!(asked.lock().unwrap()[0].1.to_string().contains("image/jpeg"));
         rig.engine.set_google_key(None).unwrap();
-        let t = run("click this");
-        assert_eq!(t.status, Status::Completed, "where the owner points is never a guess");
+        assert!(went(run("click this")), "where the owner points is never a guess");
     }));
     let _ = child.kill();
     let _ = child.wait();
@@ -1448,12 +1317,12 @@ fn presses_and_types_in_a_web_page() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let shows = |text: &str| screen::look_at(window.clone(), &jarvis_core::tools::Token::new(Duration::from_secs(9))).ok().unwrap().controls.iter().any(|c| c.name == text);
         for (text, status, then) in [
-            ("scroll down", Status::Completed, ""), ("scroll to the top", Status::Completed, ""),
+            ("scroll down", Status::Unverified, ""), ("scroll to the top", Status::Unverified, ""),
             // The page itself has the keyboard now, where letters are shortcuts.
             ("type nothing much", Status::Failed, ""),
-            ("type blue heron into the search the site field", Status::Completed, ""), ("click go ahead", Status::Completed, "pressed blue heron"),
-            ("click read the guide", Status::Completed, "linked"), ("type hello there into the message body", Status::Completed, ""),
-            ("type example.com into the address bar", Status::Failed, ""), ("refresh the page", Status::Completed, "start"),
+            ("type blue heron into the search the site field", Status::Completed, ""), ("click go ahead", Status::Unverified, "pressed blue heron"),
+            ("click read the guide", Status::Unverified, "linked"), ("type hello there into the message body", Status::Completed, ""),
+            ("type example.com into the address bar", Status::Failed, ""), ("refresh the page", Status::Unverified, "start"),
         ] {
             desktop::focus(&window);
             let t = rig.ask(text);

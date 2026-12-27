@@ -1,6 +1,7 @@
 //! The complete list of things JARVIS can do. Nothing outside `TOOLS` can run, and nothing here
 //! takes a shell command, so typed text or a future model can only ever pick from this list.
 use crate::{
+    adjust,
     ai::{self, Brain},
     config::{Autonomy, Config},
     desktop::{self, Apps, Match},
@@ -8,13 +9,13 @@ use crate::{
     input::{self, Harm},
     intent::{looks_secret, Intent},
     knowledge,
-    marks::{Mark, Marks},
+    marks::{Mark, Marks, Shape},
     projects::{self, Handover},
     record::{self, Options, Recorder, Source},
     resources::Monitor,
-    screen, sight,
-    store::{now_ms, Store, Todo},
-    weather, web,
+    screen, session::Session, sight,
+    store::{now_ms, Status, Store, Todo},
+    truth, weather, web,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -307,7 +308,7 @@ pub static TOOLS: &[Tool] = &[
         side_effects: "Opens a page; the site sees your search",
         timeout_seconds: 20,
         cancellation: "Before opening only",
-        verification: "Looks for the search in the browser window's title",
+        verification: "Checks the address in the browser",
         rollback: "Close the tab",
     },
     Tool {
@@ -320,7 +321,7 @@ pub static TOOLS: &[Tool] = &[
         side_effects: "Opens a page",
         timeout_seconds: 20,
         cancellation: "Before opening only",
-        verification: "Looks for a browser window in front",
+        verification: "Checks the address in the browser",
         rollback: "Close the tab",
     },
     Tool {
@@ -502,7 +503,7 @@ pub static TOOLS: &[Tool] = &[
         side_effects: "Whatever that control does. Asks first for things like Send, Buy or Delete, and whenever an AI chose it. Never in terminals or system tools",
         timeout_seconds: 40,
         cancellation: "Until it is pressed",
-        verification: "Compares the window before and after",
+        verification: "Reads the control back, or looks for what should appear. Otherwise says it could not confirm it",
         rollback: "undo, or ctrl+z, where the program has it",
     },
     Tool {
@@ -528,7 +529,7 @@ pub static TOOLS: &[Tool] = &[
         side_effects: "What that key does in that program. Never in terminals",
         timeout_seconds: 15,
         cancellation: "Before pressing only",
-        verification: "Checks that the program had the keyboard",
+        verification: "Looks for what should happen. Otherwise says it could not confirm it",
         rollback: "undo",
     },
     Tool {
@@ -541,8 +542,21 @@ pub static TOOLS: &[Tool] = &[
         side_effects: "The same as doing it yourself. Asks first when it can't tell what something does. May show Google the window",
         timeout_seconds: 60,
         cancellation: "Before clicking only",
-        verification: "Compares pictures of the window before and after",
+        verification: "Looks for what should happen. A picture that changed is not enough",
         rollback: "Depends on what it was",
+    },
+    Tool {
+        name: "input.set",
+        description: "Set sliders, numbers and fields in the program you are using to exact values",
+        example: "lower the contrast by ten",
+        input: "set: controls with a value, or how much more or less, and what to leave alone",
+        output: "The values as the program shows them afterwards",
+        risk: Risk::LowRisk,
+        side_effects: "Changes those values and nothing else. Asks when it isn't clear which control is meant",
+        timeout_seconds: 60,
+        cancellation: "Until each value is sent",
+        verification: "Reads every value back, and checks that the others stayed the same",
+        rollback: "go back to the original",
     },
     Tool {
         name: "input.select",
@@ -593,7 +607,20 @@ pub static TOOLS: &[Tool] = &[
         side_effects: "Opens a tab with sound",
         timeout_seconds: 25,
         cancellation: "Before it opens",
-        verification: "Looks for YouTube in the browser's title",
+        verification: "Checks the address in the browser, and that the tab makes a sound",
+        rollback: "Close the tab",
+    },
+    Tool {
+        name: "video.find",
+        description: "Choose a video on YouTube by length, age or language, and play it",
+        example: "search YouTube for CapCut tutorials, choose the shortest useful one under ten minutes and play it",
+        input: "topic, which one, and limits for its length and language",
+        output: "Which video was chosen, and why",
+        risk: Risk::LowRisk,
+        side_effects: "Opens a tab with sound",
+        timeout_seconds: 60,
+        cancellation: "Until it opens",
+        verification: "Checks the length and language YouTube gives, and the address and sound in the browser",
         rollback: "Close the tab",
     },
     Tool {
@@ -675,6 +702,19 @@ pub static TOOLS: &[Tool] = &[
         rollback: "Say the opposite",
     },
     Tool {
+        name: "work.control",
+        description: "Stop, pause, resume or correct what I'm doing right now, and nothing else",
+        example: "wait",
+        input: "do: stop, pause, resume or change",
+        output: "What was stopped or changed",
+        risk: Risk::ReadOnly,
+        side_effects: "None besides that",
+        timeout_seconds: 5,
+        cancellation: "Not needed",
+        verification: "The work can't send anything after a stop",
+        rollback: "Ask for it again",
+    },
+    Tool {
         name: "steps",
         description: "Do several things in order",
         example: "open Chrome and search for React documentation",
@@ -718,15 +758,27 @@ pub fn needs_approval(mode: Autonomy, tool: &Tool) -> bool {
     }
 }
 
+/// Looks at the owner's window for a shared view. None when nothing new may be shown.
+pub type Eyes = Box<dyn FnMut() -> Option<Vec<u8>> + Send>;
+
+/// Takes the address of a page instead of the browser.
+pub type Pages = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 /// The parts of JARVIS that reach the desktop.
 #[derive(Default)]
 pub struct Desk {
+    /// What the owner is working on with JARVIS, for voice, typing and jobs alike.
+    pub session: Mutex<Session>,
     pub apps: Arc<Apps>,
     pub marks: Marks,
     pub recorder: Recorder,
     pub cloud: Cloud,
     /// What the numbers on the screen stand for, so "click number 2" means something.
     numbered: Mutex<Option<(isize, Vec<screen::Item>)>>,
+    /// Stands in for the browser in tests. Nothing in the app sets it.
+    pub pages: Mutex<Option<Pages>>,
+    /// The same for the shared view.
+    pub eyes: Mutex<Option<Eyes>>,
     /// When the owner last let Google read their documents.
     pub lent: Mutex<Option<Instant>>,
     /// When the owner last let Google see the screen.
@@ -744,8 +796,13 @@ pub trait Hands {
     fn sources(&self, id: i64) -> Vec<Value>;
     /// Pauses, resumes, stops or describes the long job. Returns what to tell the owner.
     fn job(&self, what: &str) -> Result<String, String>;
-    fn succeeded(&self, id: i64) -> bool;
+    /// How an action ended, and whether it is one that can change something.
+    fn ended(&self, id: i64) -> (Status, bool);
     fn cancel(&self, id: i64);
+    /// What the owner has said since the last look that changes this request. Each time only once.
+    fn news(&self) -> Option<String> {
+        None
+    }
 }
 
 /// False for "open" requests that fit no app, site, folder or project, such as "open the thing I had yesterday".
@@ -807,6 +864,10 @@ pub enum Fail {
     TimedOut,
     /// What went wrong, and what the owner can do about it.
     Error(String, String),
+    /// Nothing went wrong, but only the owner can say how to go on: the question, and how to answer it.
+    Ask(String, String),
+    /// The owner used the mouse or keyboard, so JARVIS let go. Holds how far he got.
+    Taken(String),
 }
 
 impl From<String> for Fail {
@@ -817,16 +878,37 @@ impl From<String> for Fail {
 
 pub struct Token {
     cancelled: AtomicBool,
+    /// Why, when it wasn't simply stopped by the owner.
+    why: Mutex<Option<String>>,
     paused: AtomicBool,
+    touched: AtomicBool,
     deadline: Mutex<Instant>,
 }
 
 impl Token {
     pub fn new(timeout: Duration) -> Token {
-        Token { cancelled: AtomicBool::new(false), paused: AtomicBool::new(false), deadline: Mutex::new(Instant::now() + timeout) }
+        Token { cancelled: AtomicBool::new(false), why: Mutex::default(), paused: AtomicBool::new(false), touched: AtomicBool::new(false), deadline: Mutex::new(Instant::now() + timeout) }
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+    }
+    /// The same, for work that something newer takes the place of.
+    pub fn replace(&self, why: &str) {
+        self.why.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| why.to_string());
+        self.cancel();
+    }
+    pub fn why(&self) -> Option<String> {
+        self.why.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    /// Written down right before anything outside JARVIS is changed. From then on a failure may still have had an effect,
+    /// so it is never reported as "nothing happened" and never simply tried again. Fails when the work was stopped.
+    pub fn touch(&self) -> Result<(), Fail> {
+        self.check()?;
+        self.touched.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    pub fn touched(&self) -> bool {
+        self.touched.load(Ordering::SeqCst)
     }
     pub fn pause(&self, on: bool) {
         self.paused.store(on, Ordering::SeqCst);
@@ -884,6 +966,19 @@ pub struct Context<'a> {
     pub panel: &'a dyn Fn(&str),
 }
 
+impl Context<'_> {
+    /// Opens a page in the owner's browser. Tests keep it off their desktop.
+    fn browse(&self, url: &str) -> Result<(), String> {
+        if self.token.touch().is_err() {
+            return Err("I stopped before opening it.".into());
+        }
+        match self.desk.pages.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(pages) => pages(url),
+            None => desktop::browse(url),
+        }
+    }
+}
+
 pub struct Output {
     pub text: String,
     pub data: Value,
@@ -899,6 +994,24 @@ impl Output {
     pub(crate) fn wants(tool: &'static str, args: Value) -> Output {
         Output { text: String::new(), data: Value::Null, plan: Some((Intent { tool, args }, true)) }
     }
+}
+
+/// What a check found, separately from doing it.
+pub enum Proof {
+    /// The outcome itself was observed. Holds what was seen.
+    Seen(String),
+    /// It was attempted, and nothing showed whether it worked. Holds what the owner is told instead, and why.
+    Unsure(String, String),
+    /// Some of it is done. Holds what was seen.
+    Partly(String),
+}
+
+fn seen(what: impl Into<String>) -> Result<Proof, Fail> {
+    Ok(Proof::Seen(what.into()))
+}
+
+fn unsure(said: impl Into<String>, why: impl Into<String>) -> Result<Proof, Fail> {
+    Ok(Proof::Unsure(said.into(), why.into()))
 }
 
 pub(crate) fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, Fail> {
@@ -942,6 +1055,7 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             if already {
                 desktop::focus(&open[0]);
             } else {
+                cx.token.touch()?;
                 desktop::start(&app).map_err(|e| Fail::Error(format!("Windows would not start {}: {e}", app.name), "Open it from the Start menu.".into()))?;
             }
             let text = if already { format!("{} is in front of you.", app.name) } else { format!("{} is open.", app.name) };
@@ -957,6 +1071,7 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             let Some(window) = open.first() else {
                 return Err(Fail::Error(format!("{} has no open window.", app.name), "Open it first.".into()));
             };
+            cx.token.touch()?;
             desktop::arrange(window, how);
             let did = match how { "minimize" => "minimized", "maximize" => "maximized", "close" => "closed", _ => "back" };
             Ok(Output::new(format!("{} is {did}.", app.name), json!({ "handle": window.handle, "title": window.title })))
@@ -964,21 +1079,21 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         "web.search" => {
             let query = text(args, "query")?;
             let (url, place) = web::search(query, args["site"].as_str().unwrap_or("google"));
-            desktop::browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
+            cx.browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
             let place = if place == "google" { "Google" } else if place == "youtube" { "YouTube" } else if place == "github" { "GitHub" } else { place };
-            Ok(Output::new(format!("I searched {place} for {query}."), json!({ "url": url, "words": query })))
+            Ok(Output::new(format!("I searched {place} for {query}."), json!({ "url": url, "words": query, "tried": format!("I opened a {place} search for {query}") })))
         }
         "web.play" => {
             let query = text(args, "query")?;
             (cx.progress)("looking on YouTube".into());
             let found = web::first_video(query);
             let url = found.as_ref().map_or_else(|| web::search(query, "youtube").0, |(id, _)| format!("https://www.youtube.com/watch?v={id}"));
-            desktop::browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
+            cx.browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
             Ok(Output::new(match &found {
                 Some((_, title)) if !title.is_empty() => format!("Playing \"{title}\"."),
                 Some(_) => format!("Playing {query}."),
                 None => format!("I couldn't pick a video, so here is what YouTube has for {query}."),
-            }, json!({ "url": url, "words": "youtube" })))
+            }, json!({ "url": url, "words": query, "tried": match &found { Some((_, title)) => format!("I opened \"{}\"", if title.is_empty() { query } else { title }), None => format!("I opened YouTube's results for {query}") } })))
         }
         "web.open" => {
             let site = text(args, "site")?;
@@ -986,10 +1101,10 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             let url = if site == "browser" { "https://www.google.com/".to_string() } else {
                 web::site(site).ok_or_else(|| Fail::Error(format!("I don't know a website called {site}."), "Say its address, such as react.dev, or ask me to search for it.".into()))?
             };
-            desktop::browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
+            cx.browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
             let host = url.split('/').nth(2).unwrap_or("").trim_start_matches("www.").to_string();
             let text = if site == "browser" { "Your browser is open.".to_string() } else { format!("{host} is open.") };
-            Ok(Output::new(text, json!({ "url": url, "words": host.split('.').next().unwrap_or("") })))
+            Ok(Output::new(text, json!({ "url": url, "words": host.split('.').next().unwrap_or(""), "tried": format!("I asked your browser to open {host}") })))
         }
         "web.research" => {
             let question = text(args, "question")?;
@@ -1014,6 +1129,7 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         "path.open" => {
             let place = text(args, "place")?;
             let path = folder(place, cx)?;
+            cx.token.touch()?;
             desktop::show_path(&path).map_err(|e| Fail::Error(e, "Open it in File Explorer.".into()))?;
             Ok(Output::new(format!("Your {} folder is open.", place.to_lowercase()), json!({ "path": path })))
         }
@@ -1024,6 +1140,7 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             if !Path::new(&code.program).is_file() {
                 return Err(Fail::Error("I can't find VS Code's program.".into(), "Open the project from VS Code itself.".into()));
             }
+            cx.token.touch()?;
             Command::new(&code.program).arg(&p.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
                 .map_err(|e| Fail::Error(format!("Windows would not start VS Code: {e}"), "Open it from the Start menu.".into()))?;
             Ok(Output::new(format!("{} is open in VS Code.", p.name), json!({ "path": p.path, "name": p.name, "id": code.id, "program": code.program })))
@@ -1064,6 +1181,8 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             Ok(Output::new(if off { "The sound is off.".to_string() } else { format!("The volume is at {level}%.") }, json!({ "level": level, "off": off })))
         }
         "input.press" => press(args, cx),
+        "input.set" => adjust::set(args, cx),
+        "video.find" => find_video(args, cx),
         "input.type" => {
             let words = text(args, "text")?;
             let window = working_window(args)?;
@@ -1071,7 +1190,10 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
                 return Ok(ask_first("input.type", args, &window, None));
             }
             let (field, read) = input::type_text(&window, words, args["into"].as_str(), cx.token)?;
-            Ok(Output::new(format!("I typed it into {field} in {}.", screen::program_name(&window)), json!({ "read": read })))
+            let place = format!("into {field} in {}", screen::program_name(&window));
+            Ok(if read { Output::new(format!("I typed it {place}."), json!({ "seen": true, "saw": "Read back from the field." })) } else {
+                Output::new(format!("I typed it {place}, but I can't read the field back to be sure."), json!({ "seen": false, "saw": "Windows delivered every letter, but the program doesn't let me read the field back." }))
+            })
         }
         "input.key" => {
             let name = text(args, "key")?;
@@ -1098,8 +1220,15 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             if must_ask(args, cx, label, harm) {
                 return Ok(ask_first("input.key", args, &window, None));
             }
+            let expected = Expected::before(&window, args);
+            let copies = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
             input::press_key(&window, name, cx.token)?;
-            Ok(Output::new(format!("Pressed {name} in {}.", screen::program_name(&window)), json!({ "handle": window.handle })))
+            let did = format!("I pressed {name} in {}", screen::program_name(&window));
+            if name == "copy" && expected.words.is_empty() {
+                let got = desktop::wait_for(cx.token, Duration::from_millis(1200), || (copies != unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }).then_some(()))?.is_some();
+                return Ok(if got { Output::new("Copied.", json!({ "seen": true, "saw": "Something new is on the clipboard." })) } else { Output::new(format!("{did}, but nothing new was copied."), json!({ "seen": false, "saw": "The clipboard didn't change." })) });
+            }
+            expected.after(&window, did, cx)
         }
         "input.mouse" => sight::mouse(args, cx),
         "input.select" => sight::select(args, cx),
@@ -1142,7 +1271,7 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         }
         "steps" => {
             let steps: Vec<&str> = args["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let (mut said, mut data) = (vec![], Value::Null);
+            let (mut said, mut data, mut doubts) = (vec![], json!({}), vec![]);
             for (i, step) in steps.iter().enumerate() {
                 (cx.progress)(format!("step {} of {}: {step}", i + 1, steps.len()));
                 let id = cx.hands.ask(step).map_err(|e| Fail::Error(e, "Ask for one part at a time.".into()))?;
@@ -1156,17 +1285,24 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
                     }
                     sleep(Duration::from_millis(40));
                 };
-                let result = result.trim_start_matches("Done.").trim_start_matches("Not done.").trim().to_string();
+                let result = truth::plain(&result).to_string();
+                let (ended, _) = cx.hands.ended(id);
+                if ended == Status::Unverified {
+                    doubts.push(step.to_string());
+                }
                 // Later steps usually need the earlier ones, so one failure ends it.
-                if !cx.hands.succeeded(id) {
+                if !matches!(ended, Status::Completed | Status::Unverified) {
                     let left = steps[i + 1..].join(", ");
                     return Err(Fail::Error(format!("{} {result}", said.join(" ")).trim().to_string(), if left.is_empty() { "Try that part again.".into() } else { format!("I stopped before: {left}.") }));
                 }
                 let found = cx.hands.sources(id);
                 if !found.is_empty() {
-                    data = json!({ "sources": found });
+                    data["sources"] = json!(found);
                 }
                 said.push(result);
+            }
+            if !doubts.is_empty() {
+                data["unsure"] = json!(doubts.join(", "));
             }
             Ok(Output::new(said.join("\n\n"), data))
         }
@@ -1325,14 +1461,15 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
     }
 }
 
-/// Checks the result against the real world, separately from doing it. The text returned is the evidence shown.
-pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<String, Fail> {
+/// Checks the result against the real world, separately from doing it. Only what was observed counts as seen: that Windows
+/// took a key or a click, or that some pixels changed, says nothing about what the owner wanted.
+pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<Proof, Fail> {
     let failed = |why: String| Err(Fail::Error(why, "Check it yourself before relying on it.".into()));
     match tool {
         "system.status" => {
             let (used, total) = (out.data["memory_used"].as_u64(), out.data["memory_total"].as_u64());
             match (used, total) {
-                (Some(u), Some(t)) if u > 0 && u <= t => Ok("Read directly from Windows.".into()),
+                (Some(u), Some(t)) if u > 0 && u <= t => seen("Read directly from Windows."),
                 _ => failed("Windows returned readings that make no sense.".into()),
             }
         }
@@ -1342,22 +1479,22 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<St
             if out.data["already_running"] == true {
                 let mine = |h: isize| desktop::windows_of(&app).iter().any(|w| w.handle == h && !w.minimized);
                 return match desktop::wait_for(cx.token, Duration::from_secs(2), || mine(desktop::front()).then_some(()))? {
-                    Some(()) => Ok("It was already running. Its window is now in front.".into()),
-                    None => Ok("It was already running. Windows kept another window in front of it.".into()),
+                    Some(()) => seen("It was already running. Its window is now in front."),
+                    None => unsure(format!("{} is running, but Windows kept another window in front of it.", app.name), "Its window is not in front."),
                 };
             }
             let before: Vec<i64> = out.data["before"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
             let new = |w: &desktop::Window| !before.contains(&(w.handle as i64));
             let word = app.name.split(' ').next_back().unwrap_or("").to_lowercase();
-            let seen = desktop::wait_for(cx.token, Duration::from_secs(20), || {
+            let window = desktop::wait_for(cx.token, Duration::from_secs(20), || {
                 desktop::windows_of(&app).into_iter().find(new)
                     // Some apps start through a helper, so also accept a new window that carries the app's name.
                     .or_else(|| desktop::windows().into_iter().find(|w| new(w) && w.title.to_lowercase().contains(&word)))
             })?;
-            match seen {
+            match window {
                 Some(w) => {
                     desktop::focus(&w);
-                    Ok(format!("Its window \"{}\" appeared, from process {}.", w.title, w.pid))
+                    seen(format!("Its window \"{}\" appeared, from process {}.", w.title, w.pid))
                 }
                 None => failed(format!("I started {}, but no window of it appeared.", app.name)),
             }
@@ -1366,131 +1503,137 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<St
             let window = desktop::windows().into_iter().find(|w| Some(w.handle as i64) == out.data["handle"].as_i64());
             let how = args["how"].as_str().unwrap_or("");
             match window {
-                None => Ok("Windows no longer lists that window.".into()),
+                None if how == "close" => seen("Windows no longer lists that window."),
+                None => failed("That window is gone.".into()),
                 Some(w) => match desktop::wait_for(cx.token, Duration::from_secs(3), || desktop::arranged(&w, how).then_some(()))? {
-                    Some(()) => Ok("Read back from Windows.".into()),
+                    Some(()) => seen("Read back from Windows."),
                     None if how == "close" => failed("The app is still open. It may be asking you about unsaved work.".into()),
                     None => failed("The window did not change.".into()),
                 },
             }
         }
-        "web.search" | "web.open" | "web.play" => {
-            let words: Vec<String> = out.data["words"].as_str().unwrap_or("").to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(String::from).collect();
-            let browser = |w: &desktop::Window| ["chrome_widgetwin_1", "mozillawindowclass"].contains(&w.class.to_lowercase().as_str());
-            let shown = |w: &desktop::Window| { let t = w.title.to_lowercase(); words.is_empty() || words.iter().any(|x| t.contains(x)) };
-            match desktop::wait_for(cx.token, Duration::from_secs(9), || desktop::windows().into_iter().find(|w| browser(w) && shown(w)))? {
-                Some(w) => {
-                    desktop::focus(&w);
-                    Ok(format!("The browser shows \"{}\".", w.title))
-                }
-                None if desktop::active().is_some_and(|w| browser(&w)) => Ok("Your browser is in front, but I couldn't confirm the page from its title.".into()),
-                None => failed("No browser window appeared.".into()),
-            }
-        }
+        "web.search" | "web.open" | "web.play" => page_shown(tool, out, cx),
         "web.research" => match out.data["by"].as_str() {
-            Some("Wikipedia") => Ok(match out.data["note"].as_str().filter(|n| !n.is_empty()) {
+            Some("Wikipedia") => seen(match out.data["note"].as_str().filter(|n| !n.is_empty()) {
                 Some(why) => format!("Read from Wikipedia just now, because Google Search didn't work: {why}."),
                 None => "Read from Wikipedia just now, because Google is off.".into(),
             }),
-            _ => Ok(format!("Searched with Google just now. {} sources.", out.data["sources"].as_array().map_or(0, Vec::len))),
+            _ => seen(format!("Searched with Google just now. {} sources.", out.data["sources"].as_array().map_or(0, Vec::len))),
         },
-        "web.read" => Ok(format!("Read from {} just now.", out.data["sources"][0]["url"].as_str().unwrap_or("the page"))),
+        "web.read" => seen(format!("Read from {} just now.", out.data["sources"][0]["url"].as_str().unwrap_or("the page"))),
         "path.open" | "path.latest" | "project.open" => {
             let path = PathBuf::from(out.data["path"].as_str().unwrap_or(""));
             let name = path.file_stem().or(path.file_name()).unwrap_or_default().to_string_lossy().to_lowercase();
             match desktop::wait_for(cx.token, Duration::from_secs(12), || desktop::windows().into_iter().find(|w| w.title.to_lowercase().contains(&name)))? {
                 Some(w) => {
                     desktop::focus(&w);
-                    Ok(format!("The window \"{}\" shows it.", w.title))
+                    seen(format!("The window \"{}\" shows it.", w.title))
                 }
                 // Photo and video apps don't always put the file's name in their title.
-                None => Ok("Windows accepted it, but no window with its name appeared, so check that it opened.".into()),
+                None => unsure(format!("I asked Windows to open {}, but I can't see a window with its name.", path.file_name().unwrap_or_default().to_string_lossy()), "No window with its name appeared."),
             }
         }
-        "screen.explain" => Ok(format!("Read from the window \"{}\": {} controls and {} lines of text. The explanation is the AI's and can be wrong.", out.data["window"].as_str().unwrap_or(""), out.data["controls"], out.data["lines"])),
-        "screen.point" => Ok(out.data["how"].as_str().unwrap_or("Found on the screen.").to_string()),
-        "screen.guide" => Ok("Each step came from the window that was open.".into()),
-        "screen.clear" => Ok("Nothing is highlighted.".into()),
+        "screen.explain" => seen(format!("Read from the window \"{}\": {} controls and {} lines of text. The explanation is the AI's and can be wrong.", out.data["window"].as_str().unwrap_or(""), out.data["controls"], out.data["lines"])),
+        "screen.point" => seen(out.data["how"].as_str().unwrap_or("Found on the screen.")),
+        "screen.guide" => seen("Each step came from the window that was open."),
+        "screen.clear" => seen("Nothing is highlighted."),
         "record.start" => {
             let began = cx.desk.recorder.state().map_or(0.0, |s| s.seconds);
             match desktop::wait_for(cx.token, Duration::from_secs(3), || cx.desk.recorder.state().filter(|s| s.seconds > began + 0.2))? {
-                Some(_) => Ok("Pictures are being saved.".into()),
+                Some(_) => seen("Pictures are being saved."),
                 None => failed("The recording stopped right after it started.".into()),
             }
         }
         "record.pause" => match cx.desk.recorder.state() {
-            Some(s) if Some(s.paused) == out.data["paused"].as_bool() => Ok("Read back from the recorder.".into()),
+            Some(s) if Some(s.paused) == out.data["paused"].as_bool() => seen("Read back from the recorder."),
             _ => failed("The recorder did not change.".into()),
         },
         "record.stop" => {
             let path = PathBuf::from(out.data["path"].as_str().unwrap_or(""));
             let plays = record::play_length(&path).map_err(|e| Fail::Error(e, format!("The file is at {}.", path.display())))?;
             let size = std::fs::metadata(&path).map_or(0, |m| m.len()) as f64 / 1e6;
-            Ok(format!("The file opens and plays for {plays:.1} seconds. It is {size:.1} MB."))
+            seen(format!("The file opens and plays for {plays:.1} seconds. It is {size:.1} MB."))
         }
         "sound.volume" => match desktop::volume(None, None) {
-            Ok((level, off)) if (level - out.data["level"].as_i64().unwrap_or(-9) as i32).abs() <= 1 && Some(off) == out.data["off"].as_bool() => Ok("Read back from Windows.".into()),
+            Ok((level, off)) if (level - out.data["level"].as_i64().unwrap_or(-9) as i32).abs() <= 1 && Some(off) == out.data["off"].as_bool() => seen("Read back from Windows."),
             _ => failed("The volume did not change.".into()),
         },
-        "input.press" => Ok(if out.data["changed"] == true { "The window changed right after." } else { "The program accepted it, but I saw no change, so check that it did what you wanted." }.into()),
-        "input.type" => Ok(if out.data["read"] == true { "Read back from the field." } else { "Windows delivered every letter, but the program doesn't let me read the field back." }.into()),
-        "input.key" => Ok("That window had the keyboard when I pressed it.".into()),
-        "input.mouse" => Ok(match out.data["changed"].as_bool() {
-            Some(true) => "The window looked different right after.",
-            Some(false) => "Windows accepted it, but the window looks the same, so check that it did what you wanted.",
-            None => "Windows accepted it. I couldn't compare the window before and after.",
-        }.into()),
-        "input.select" => Ok("The program reports those words as selected.".into()),
-        "answer.show" => Ok("Written by Google Gemini. It can be wrong.".into()),
-        "panel" => Ok("Passed to JARVIS's own panel.".into()),
-        "knowledge.ask" => Ok(match out.data["count"].as_u64().unwrap_or(0) {
+        // These look at the outcome themselves, right after acting, while they still know what was there before.
+        "input.press" | "input.type" | "input.key" | "input.mouse" => {
+            let why = out.data["saw"].as_str().unwrap_or("Nothing showed whether it worked.");
+            if out.data["seen"] == true { seen(why) } else { unsure(out.text.clone(), why) }
+        }
+        "input.select" => seen("The program reports those words as selected."),
+        "input.set" => adjust::proof(out),
+        "video.find" => page_shown(tool, out, cx),
+        "answer.show" => seen("Written by Google Gemini. It can be wrong."),
+        "panel" => seen("Passed to JARVIS's own panel."),
+        "knowledge.ask" => seen(match out.data["count"].as_u64().unwrap_or(0) {
             0 => "Searched the index of your chosen folders.".into(),
             n => format!("From {n} passages in your own documents, listed as sources."),
         }),
         "view.open" => {
             let title = format!("JARVIS panel: {}", out.data["title"].as_str().unwrap_or(""));
             if desktop::own_windows().is_empty() {
-                return Ok("Asked for. JARVIS is running without windows, so there is nothing to look for.".into());
+                return unsure(format!("I asked for a panel with {}, but there is no window to show it in.", out.data["title"].as_str().unwrap_or("it")), "JARVIS is running without windows.");
             }
             match desktop::wait_for(cx.token, Duration::from_secs(10), || desktop::own_windows().contains(&title).then_some(()))? {
                 None => failed("The panel did not appear.".into()),
-                Some(()) => Ok("Its panel is on the screen.".into()),
+                Some(()) => seen("Its panel is on the screen."),
             }
         }
-        "job.run" => Ok(match out.data["steps"].as_array() {
-            Some(all) => format!("{} of {} steps were checked by looking. {} actions.", all.iter().filter(|s| s["seen"] != "").count(), all.len(), out.data["used"]),
-            None => "Google ended the job without a plan, so nothing was checked.".into(),
-        }),
-        "job.control" => Ok("Passed to the running job.".into()),
-        "steps" => Ok("Each step was checked before the next one started.".into()),
-        "stop" => if cx.desk.recorder.state().is_none() { Ok("Nothing is recording, guiding or talking.".into()) } else { failed("The recording is still running.".into()) },
+        "job.run" => {
+            let steps = out.data["steps"].as_array().cloned().unwrap_or_default();
+            let done = steps.iter().filter(|s| s["seen"] != "").count();
+            let count = format!("{done} of {} steps were checked by looking. {} actions.", steps.len(), out.data["used"]);
+            match (steps.len(), out.data["missing"].as_str().unwrap_or("")) {
+                (0, _) => unsure(out.text.clone(), "It ended without a plan, so nothing was checked."),
+                (all, "") if done == all => seen(count),
+                _ => Ok(Proof::Partly(count)),
+            }
+        }
+        "job.control" => seen("Asked the running job."),
+        "work.control" => seen("Nothing more is sent for it."),
+        "steps" => match out.data["unsure"].as_str() {
+            Some(which) => unsure(out.text.clone(), format!("I couldn't confirm: {which}.")),
+            None => seen("Each step was checked before the next one started."),
+        },
+        "stop" => if cx.desk.recorder.state().is_none() { seen("Nothing is recording, guiding or talking.") } else { failed("The recording is still running.".into()) },
         "files.search" => {
             let paths = out.data["paths"].as_array().cloned().unwrap_or_default();
             let gone = paths.iter().filter(|p| !Path::new(p.as_str().unwrap_or("")).exists()).count();
             if gone > 0 {
                 return failed(format!("{gone} of the results disappeared during the search."));
             }
-            Ok(format!("All {} results exist. {} items checked.", paths.len(), out.data["scanned"]))
+            seen(format!("All {} results exist. {} items checked.", paths.len(), out.data["scanned"]))
         }
         "memory.save" => {
             let id = out.data["id"].as_i64().unwrap_or(-1);
             match cx.store.memory(id)? {
-                Some(m) if json!(m) == out.data => Ok(format!("Read back memory {id} from disk.")),
+                Some(m) if json!(m) == out.data => seen(format!("Read back memory {id} from disk.")),
                 _ => failed("The memory could not be read back.".into()),
             }
         }
-        "chat" => Ok(match out.data["by"].as_str() {
-            Some("google") => format!("Written by Google Gemini ({}). It can be wrong.", out.data["model"].as_str().unwrap_or("")),
-            _ => "Written by the AI on this computer. It can be wrong.".into(),
-        }),
-        "memory.search" | "todo.list" => Ok("Read from the JARVIS database.".into()),
-        "weather" => Ok("Read from Open-Meteo just now.".into()),
-        "briefing" => Ok("Built only from your saved tasks and live Windows readings.".into()),
-        "project.list" | "project.status" => Ok("Read by Git from the project itself.".into()),
+        "chat" => {
+            let by = match out.data["by"].as_str() {
+                Some("google") => format!("Written by Google Gemini ({}). It can be wrong.", out.data["model"].as_str().unwrap_or("")),
+                _ => "Written by the AI on this computer. It can be wrong.".into(),
+            };
+            match out.data["ended"].as_str() {
+                Some("UNVERIFIED") => unsure(out.text.clone(), "Some of it could not be confirmed."),
+                Some("PARTIAL") => Ok(Proof::Partly("Some of it worked, some didn't.".into())),
+                Some("COMPLETED") | None => seen(by),
+                Some(_) => failed(out.text.clone()),
+            }
+        }
+        "memory.search" | "todo.list" => seen("Read from the JARVIS database."),
+        "weather" => seen("Read from Open-Meteo just now."),
+        "briefing" => seen("Built only from your saved tasks and live Windows readings."),
+        "project.list" | "project.status" => seen("Read by Git from the project itself."),
         "project.handover" => {
             let path = out.data["path"].as_str().unwrap_or("");
             match std::fs::read_to_string(path) {
-                Ok(saved) if out.data["document"] == saved => Ok(format!("Read back {path}.")),
+                Ok(saved) if out.data["document"] == saved => seen(format!("Read back {path}.")),
                 _ => failed("The handover file could not be read back.".into()),
             }
         }
@@ -1504,31 +1647,57 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<St
                 json!(t) == want
             };
             match cx.store.todo(id)? {
-                Some(t) if same(t.clone()) => Ok(format!("Read back task {id} from disk.")),
+                Some(t) if same(t.clone()) => seen(format!("Read back task {id} from disk.")),
                 _ => failed("The task could not be read back.".into()),
             }
         }
         "todo.delete" => {
             let id = out.data["id"].as_i64().unwrap_or(-1);
             match cx.store.todo(id)? {
-                None => Ok(format!("Task {id} is no longer in the database.")),
+                None => seen(format!("Task {id} is no longer in the database.")),
                 Some(_) => failed(format!("Task {id} is still there.")),
             }
         }
         "memory.forget" => {
             let id = out.data["id"].as_i64().unwrap_or(-1);
             match cx.store.memory(id)? {
-                None => Ok(format!("Memory {id} is no longer in the database.")),
+                None => seen(format!("Memory {id} is no longer in the database.")),
                 Some(_) => failed(format!("Memory {id} is still there.")),
             }
         }
-        "hands.open" => Ok("The hand window shows a light for as long as the camera is on.".into()),
-        "history.recent" => Ok("Read from your history on this computer.".into()),
+        "hands.open" => seen("The hand window shows a light for as long as the camera is on."),
+        "history.recent" => seen("Read from your history on this computer."),
         "history.clear" => match cx.store.count_finished_before(cx.task_id)? {
-            0 => Ok("No earlier finished entries remain.".into()),
+            0 => seen("No earlier finished entries remain."),
             n => failed(format!("{n} earlier entries are still there.")),
         },
         _ => failed("There is no check for this action.".into()),
+    }
+}
+
+/// Whether the browser really shows a page. The address bar says so exactly; a title only when it holds every word.
+fn page_shown(tool: &str, out: &Output, cx: &Context) -> Result<Proof, Fail> {
+    let url = out.data["url"].as_str().unwrap_or("");
+    let words: Vec<String> = out.data["words"].as_str().unwrap_or("").to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(String::from).collect();
+    let browser = |w: &desktop::Window| ["chrome_widgetwin_1", "mozillawindowclass"].contains(&w.class.to_lowercase().as_str()) && input::is_browser(w);
+    let shows = |w: &desktop::Window| {
+        let title = w.title.to_lowercase();
+        screen::address(w).is_some_and(|a| web::same_page(&a, url)) || (tool == "web.search" && !words.is_empty() && words.iter().all(|x| title.contains(x)))
+    };
+    let tried = out.data["tried"].as_str().map_or_else(|| format!("I opened {url}"), String::from);
+    let found = if cx.desk.pages.lock().unwrap_or_else(|e| e.into_inner()).is_some() { None } else {
+        desktop::wait_for(cx.token, Duration::from_secs(9), || desktop::windows().into_iter().find(|w| browser(w) && shows(w)))?
+    };
+    let Some(w) = found else { return unsure(format!("{tried}, but I couldn't confirm that the page is showing."), "The browser's address and title didn't show it.") };
+    desktop::focus(&w);
+    if !matches!(tool, "web.play" | "video.find") || !url.contains("watch") {
+        return seen(format!("The browser shows \"{}\".", w.title));
+    }
+    // Browsers name the tab that makes a sound.
+    let plays = || screen::controls(&w).unwrap_or_default().iter().any(|c| c.kind == "tab" && c.name.to_lowercase().contains("audio playing")).then_some(());
+    match desktop::wait_for(cx.token, Duration::from_secs(8), plays)? {
+        Some(()) => seen(format!("The browser says \"{}\" is playing sound.", w.title)),
+        None => unsure(format!("{tried}. The page is open, but I can't tell whether it is playing."), "The browser didn't report any sound."),
     }
 }
 
@@ -1543,13 +1712,16 @@ fn chat(cx: &Context) -> Result<Output, Fail> {
             key,
             rules: fill(include_str!("google_rules.txt"), &cx.config),
             before: cx.store.conversation(now.timestamp().as_millisecond() - REMEMBERED, 8, true)?,
-            request: cx.request.to_string(),
+            request: match cx.desk.session.lock().unwrap_or_else(|e| e.into_inner()).told() {
+                known if known.is_empty() => cx.request.to_string(),
+                known => format!("{}\n\n[JARVIS] {known}", cx.request),
+            },
             pictures: vec![],
             actions: google_actions(),
             most: cx.config.job_steps as usize,
         };
         match google::think(&cx.desk.cloud, question, cx.hands, cx.token, &|text| (cx.progress)(text.to_string())) {
-            Ok(t) => return Ok(Output::new(t.text, json!({ "by": "google", "model": t.model, "sources": t.sources }))),
+            Ok(t) => return Ok(Output::new(t.text, json!({ "by": "google", "model": t.model, "sources": t.sources, "ended": t.ended }))),
             Err(Trouble::Stop(fail)) => return Err(fail),
             Err(Trouble::Unavailable(reason)) => why = reason,
         }
@@ -1585,7 +1757,7 @@ impl Hands for NoHands {
     fn outcome(&self, _: i64) -> Option<(String, bool)> { None }
     fn sources(&self, _: i64) -> Vec<Value> { vec![] }
     fn job(&self, _: &str) -> Result<String, String> { Err("There are no jobs here.".into()) }
-    fn succeeded(&self, _: i64) -> bool { false }
+    fn ended(&self, _: i64) -> (Status, bool) { (Status::Failed, false) }
     fn cancel(&self, _: i64) {}
 }
 
@@ -1638,8 +1810,22 @@ fn whereabouts(r: &windows::Win32::Foundation::RECT, window: isize) -> &'static 
 fn marks(items: &[screen::Item]) -> Vec<Mark> {
     items.iter().enumerate().map(|(i, item)| {
         let short: String = item.name.chars().take(32).collect();
-        Mark { rect: item.rect, label: if items.len() > 1 { format!("{}. {short}", i + 1) } else { short } }
+        Mark { rect: item.rect, shape: Shape::Box, label: if items.len() > 1 { format!("{}. {short}", i + 1) } else { short } }
     }).collect()
+}
+
+/// Gives highlights the shape and the note that were asked for. A note only fits on a single one.
+fn drawn_as(args: &Value) -> impl Fn(Vec<Mark>) -> Vec<Mark> + Send + 'static {
+    let shape = match args["shape"].as_str() { Some("circle") => Shape::Circle, Some("arrow") => Shape::Arrow, _ => Shape::Box };
+    let note: String = args["note"].as_str().unwrap_or("").trim().chars().take(110).collect();
+    move |mut marks| {
+        let one = marks.len() == 1;
+        for m in &mut marks {
+            m.shape = shape;
+            if one && !note.is_empty() { m.label = note.clone(); }
+        }
+        marks
+    }
 }
 
 /// Outlines things and remembers their numbers.
@@ -1647,6 +1833,11 @@ fn outline(window: &desktop::Window, items: &[screen::Item], again: Box<dyn Fn()
     cx.desk.marks.show(window, marks(items), again).map_err(|e| Fail::Error(e, "Try again.".into()))?;
     *cx.desk.numbered.lock().unwrap_or_else(|e| e.into_inner()) = Some((window.handle, items.to_vec()));
     Ok(())
+}
+
+/// From now on "it" means this.
+fn pointed(what: &str, window: &desktop::Window, cx: &Context) {
+    cx.desk.session.lock().unwrap_or_else(|e| e.into_inner()).pointed = Some((what.to_string(), window.handle, Instant::now()));
 }
 
 fn point(what: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
@@ -1659,6 +1850,7 @@ fn point(what: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             Ok(sight::Found::Ask(out)) => return Ok(out),
             Ok(sight::Found::At(s)) if s.sure => {
                 let r = s.item.rect;
+                pointed(what, &seen.window, cx);
                 outline(&seen.window, &[screen::Item { rect: r, name: s.item.name.clone(), kind: "" }], Box::new(|| None), cx)?;
                 return Ok(Output::new(format!("It's {} of {name}.", whereabouts(&r, seen.window.handle)), json!({ "how": format!("Found by looking at the picture: {}.", s.item.name), "found": [{ "name": s.item.name, "kind": "", "x": r.left, "y": r.top }] })));
             }
@@ -1670,6 +1862,7 @@ fn point(what: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
     };
     let by_name = !found[0].kind.is_empty();
     let (window, wanted, count) = (seen.window.clone(), what.to_string(), found.len());
+    let drawn = drawn_as(args);
     // Looks again while the highlight is up, so it follows scrolling and goes away with its target.
     let again = Box::new(move || {
         let found = if by_name {
@@ -1677,9 +1870,14 @@ fn point(what: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         } else {
             screen::look_at(window.clone(), &Token::new(Duration::from_secs(5))).ok()?.find(&wanted)
         };
-        (!found.is_empty() && found.len() <= count.max(4)).then(|| marks(&found))
+        (!found.is_empty() && found.len() <= count.max(4)).then(|| drawn(marks(&found)))
     });
-    outline(&seen.window, &found, again, cx)?;
+    let drawn = drawn_as(args);
+    cx.desk.marks.show(&seen.window, drawn(marks(&found)), again).map_err(|e| Fail::Error(e, "Try again.".into()))?;
+    *cx.desk.numbered.lock().unwrap_or_else(|e| e.into_inner()) = Some((seen.window.handle, found.clone()));
+    if let [one] = found.as_slice() {
+        pointed(&one.name, &seen.window, cx);
+    }
     let how = if by_name { format!("{name} itself reports a {} called \"{}\" there.", found[0].kind, found[0].name) } else { format!("Read as text on the screen: \"{}\".", found[0].name) };
     Ok(Output::new(label, json!({ "how": how, "found": found.iter().map(|f| json!({ "name": f.name, "kind": f.kind, "x": f.rect.left, "y": f.rect.top })).collect::<Vec<_>>() })))
 }
@@ -1809,6 +2007,64 @@ pub(crate) fn ask_first(tool: &'static str, args: &Value, window: &desktop::Wind
     Output::wants(tool, args)
 }
 
+/// What should be there after a press, a click or a key, and whether it was there before.
+pub(crate) struct Expected {
+    pub words: String,
+    gone: bool,
+    was: bool,
+}
+
+impl Expected {
+    /// `expect` holds words that should appear, or that should go when it starts with "no ".
+    pub fn before(window: &desktop::Window, args: &Value) -> Expected {
+        let words = args["expect"].as_str().unwrap_or("").trim();
+        let (words, gone) = words.strip_prefix("no ").map_or((words, false), |w| (w, true));
+        Expected { was: !words.is_empty() && screen::shows(window, words), words: words.to_string(), gone }
+    }
+
+    /// Waits for it, and says plainly what was seen. That something changed is never enough.
+    pub fn after(&self, window: &desktop::Window, did: String, cx: &Context) -> Result<Output, Fail> {
+        if self.words.is_empty() {
+            return Ok(Output::new(format!("{did}, but I can't confirm the result."), json!({ "seen": false, "saw": "It was delivered. Nothing was named that should follow from it." })));
+        }
+        if self.was != self.gone {
+            return Ok(Output::new(format!("{did}, but \"{}\" was {} before, so that proves nothing.", self.words, if self.gone { "gone" } else { "there" }), json!({ "seen": false, "saw": "What should follow was already so." })));
+        }
+        // The window that shows it may be a new one, such as a dialog.
+        let look = || screen::shows(window, &self.words) || desktop::active().is_some_and(|w| w.handle != window.handle && screen::shows(&w, &self.words));
+        let came = desktop::wait_for(cx.token, Duration::from_secs(5), || (look() != self.gone).then_some(()))?.is_some();
+        Ok(match (came, self.gone) {
+            (true, false) => Output::new(format!("{did}, and \"{}\" is there now.", self.words), json!({ "seen": true, "saw": format!("The window shows \"{}\", which it didn't before.", self.words) })),
+            (true, true) => Output::new(format!("{did}, and \"{}\" is gone.", self.words), json!({ "seen": true, "saw": format!("The window no longer shows \"{}\".", self.words) })),
+            (false, false) => Output::new(format!("{did}, but \"{}\" didn't appear.", self.words), json!({ "seen": false, "saw": "I waited five seconds for it." })),
+            (false, true) => Output::new(format!("{did}, but \"{}\" is still there.", self.words), json!({ "seen": false, "saw": "I waited five seconds for it to go." })),
+        })
+    }
+}
+
+/// Chooses a video by what the owner asked for, and only plays one that fits.
+fn find_video(args: &Value, cx: &Context) -> Result<Output, Fail> {
+    let topic = text(args, "topic")?;
+    let language = args["language"].as_str();
+    let (under, over) = (args["under"].as_i64(), args["over"].as_i64());
+    (cx.progress)(format!("looking for {topic} on YouTube"));
+    let query = match language { Some(l) if !topic.to_lowercase().contains(&l.to_lowercase()) => format!("{topic} {l}"), _ => topic.to_string() };
+    let all = web::videos(&query).map_err(|why| Fail::Error(why, "Check the connection, or search in the browser.".into()))?;
+    cx.token.check()?;
+    let count = all.len();
+    let (picked, note) = web::choose(all, topic, args["pick"].as_str().unwrap_or("first"), under, over, language, &|id| cx.token.check().ok().and_then(|_| web::spoken(id)))
+        .ok_or_else(|| Fail::Error(format!("None of the {count} videos I found for {topic} fits what you asked for, so I didn't play one."), "Tell me what I may relax: the length, the language, or the topic.".into()))?;
+    // A correction that arrived while searching must win.
+    let revision = args["revision"].as_u64();
+    if revision.is_some_and(|r| r != cx.desk.session.lock().unwrap_or_else(|e| e.into_inner()).revision) {
+        return Err(Fail::Cancelled);
+    }
+    let url = format!("https://www.youtube.com/watch?v={}", picked.id);
+    cx.browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
+    let what = format!("\"{}\", {} long{note}", picked.title, length(picked.seconds as f64));
+    Ok(Output::new(format!("Playing {what}."), json!({ "url": url, "words": picked.title, "tried": format!("I opened {what}"), "seconds": picked.seconds, "looked_at": count })))
+}
+
 fn press(args: &Value, cx: &Context) -> Result<Output, Fail> {
     let mut what = text(args, "what")?.trim().to_string();
     let window = working_window(args)?;
@@ -1853,15 +2109,19 @@ fn press(args: &Value, cx: &Context) -> Result<Output, Fail> {
         return Ok(ask_first("input.press", args, &window, Some(item)));
     }
     // Outlined for a moment first, so nothing is ever pressed out of sight.
-    let _ = cx.desk.marks.show(&window, vec![Mark { rect: item.rect, label: format!("Pressing {}", item.name.chars().take(24).collect::<String>()) }], Box::new(|| None));
+    let _ = cx.desk.marks.show(&window, vec![Mark { rect: item.rect, shape: Shape::Box, label: format!("Pressing {}", item.name.chars().take(24).collect::<String>()) }], Box::new(|| None));
     sleep(Duration::from_millis(450));
-    let before = input::look(&window);
+    let expected = Expected::before(&window, args);
     let did = input::press(&window, item, args["on"].as_bool(), cx.token);
     cx.desk.marks.clear();
     let did = did?;
-    let changed = desktop::wait_for(cx.token, Duration::from_millis(1500), || (input::look(&window) != before).then_some(()))?.is_some();
-    let changed = changed || did.contains(" now.") || did.contains("already");
-    Ok(Output::new(did, json!({ "label": item.name, "changed": changed })))
+    // Boxes, tabs and options say themselves what they are now.
+    if expected.words.is_empty() && did.known {
+        return Ok(Output::new(did.said, json!({ "label": item.name, "seen": true, "saw": "Read back from the control itself." })));
+    }
+    let mut out = expected.after(&window, did.said.trim_end_matches('.').to_string(), cx)?;
+    out.data["label"] = json!(item.name);
+    Ok(out)
 }
 
 /// Watches the window in use and says what to do next whenever it changes. Runs until stopped.
@@ -1940,6 +2200,7 @@ fn folder(place: &str, cx: &Context) -> Result<PathBuf, Fail> {
 
 fn newest(args: &Value, cx: &Context) -> Result<Output, Fail> {
     let path = latest_file(args, cx)?;
+    cx.token.touch()?;
     desktop::show_path(&path).map_err(|e| Fail::Error(e, format!("The file is {}.", path.display())))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
     Ok(Output::new(format!("Opened {name}."), json!({ "path": path })))

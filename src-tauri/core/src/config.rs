@@ -69,6 +69,10 @@ pub struct Config {
     pub answer_mode: AnswerMode,
     /// Let Google see the screen without asking each time. Off means every look needs a yes.
     pub screen_to_google: bool,
+    /// While talking, let Google see the window in use as it changes, up to one picture a second. Off unless switched on.
+    pub screen_live: bool,
+    /// How fast the pointer travels when JARVIS moves it, in percent.
+    pub pointer_speed: u32,
     /// Where the small companion sits: "bottom", "bottom_right", "top", or "x,y" in pixels after it was dragged.
     pub companion_place: String,
     /// Keep the companion on the desktop until it is hidden, instead of only while it has something to show.
@@ -154,6 +158,8 @@ impl Default for Config {
             speak_replies: false,
             answer_mode: AnswerMode::Both,
             screen_to_google: false,
+            screen_live: false,
+            pointer_speed: 100,
             companion_place: "bottom".into(),
             companion_stays: true,
             companion_look: "core".into(),
@@ -235,6 +241,9 @@ impl Config {
         }
         if (1..keys.len()).any(|i| keys[..i].contains(&keys[i])) {
             return Err("Each shortcut needs its own keys.".into());
+        }
+        if !(25..=300).contains(&self.pointer_speed) {
+            return Err("The pointer speed goes from 25 to 300 percent.".into());
         }
         if !(25..=300).contains(&self.hands_speed) || !(50..=180).contains(&self.hands_pinch) {
             return Err("That hand setting is out of range.".into());

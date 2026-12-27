@@ -179,11 +179,17 @@ html[data-companion] #root { height: auto; }
 .companion[data-place="top"] { flex-direction: column-reverse; }
 .pill { display: flex; align-items: center; gap: 0.7rem; align-self: center; width: 27rem; min-height: 3.6rem; padding: 0.4rem 0.6rem 0.4rem 0.7rem; border: 1px solid var(--color-edge); border-radius: 1.9rem; background: #101215; }
 .companion[data-rec="true"] .pill { width: 36rem; border-color: var(--color-bad); }
+.companion[data-live="true"] .pill { width: 34rem; }
+.talk svg { width: 1.15rem; height: 1.15rem; }
 /* As wide as the answer above it, so no invisible part of the window lies beside it. */
 .companion:has(.sheet) .pill { width: 100%; }
 .pill .talk { width: 2.3rem; height: 2.3rem; }
 .pill-button { display: grid; place-items: center; flex-shrink: 0; width: 2rem; height: 2rem; border-radius: 50%; color: var(--color-muted); }
 .pill-button:hover { color: var(--color-ink); background: var(--color-surface); }
+.signs { display: flex; flex-wrap: wrap; gap: 0.15rem 0.7rem; font-size: 0.75rem; color: var(--color-muted); }
+.signs span::before { content: ""; display: inline-block; width: 0.45rem; height: 0.45rem; margin-right: 0.35rem; border-radius: 50%; background: var(--color-faint); }
+.signs span[data-on="true"] { color: var(--color-warn); }
+.signs span[data-on="true"]::before { background: var(--color-warn); }
 .pill-button svg { width: 1.1rem; height: 1.1rem; }
 .sheet { width: var(--wide); border: 1px solid var(--color-edge); border-radius: 16px; background: #101215; }
 .sheet > header { display: flex; align-items: center; gap: 0.25rem; padding: 0.4rem 0.4rem 0.4rem 1rem; border-bottom: 1px solid var(--color-line); }
