@@ -14,7 +14,7 @@ const dir = mkdtempSync(join(tmpdir(), "jarvis-v7-")), port = 9361, sleep = (ms)
 writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: process.env.JARVIS_ONLY !== "10", hands_enabled: true, ai_enabled: false, key_open: "ctrl+alt+f9", key_talk: "ctrl+alt+f10", key_ask: "ctrl+alt+f11", key_stop: "ctrl+alt+f12" }));
 const until = async (what, check, ms = 15000) => { let last; for (const end = Date.now() + ms; Date.now() < end; await sleep(60)) { try { const v = await check(); if (v) return v; } catch (e) { last = e; } } throw new Error(`Timed out waiting for ${what}${last ? `: ${last.message}` : ""}`); };
 const typed = { answers: [], received: [] };
-const pretend = createServer((q, a) => { let body = ""; q.on("data", (d) => { body += d; }).on("end", () => { typed.received.push(JSON.parse(body)); const parts = typed.answers.shift(); if (!parts) return a.writeHead(429).end("quota"); a.writeHead(200, { "Content-Type": "text/event-stream" }); for (const p of parts) a.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [p] } }] })}\r\n\r\n`); a.end(); }); });
+const pretend = createServer((q, a) => { let body = ""; q.on("data", (d) => { body += d; }).on("end", () => { typed.received.push({ ...JSON.parse(body), at: Date.now(), url: q.url }); const parts = typed.answers.shift(); if (!parts) return a.writeHead(429).end("quota"); a.writeHead(200, { "Content-Type": "text/event-stream" }); for (const p of parts) a.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [p] } }] })}\r\n\r\n`); a.end(); }); });
 await new Promise((ready) => pretend.listen(0, "127.0.0.1", ready));
 
 /** Windows' own view of things. Only JARVIS's test windows and the practice window are ever touched. */
@@ -36,7 +36,7 @@ const photo = (r, name) => { if (shots && !hidden) native(`[W]::Shot(${r.x}, ${r
 
 // Part 9 needs Windows' real question about the microphone, which the other parts answer by themselves.
 const asks = process.env.JARVIS_ONLY === "9";
-const app = spawn(exe, { stdio: "ignore", env: { ...process.env, JARVIS_DATA_DIR: dir, JARVIS_GOOGLE_ADDRESS: `http://127.0.0.1:${pretend.address().port}`, JARVIS_LIVE_ADDRESS: `ws://127.0.0.1:${pretend.address().port}/live`, WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
+const app = spawn(exe, { stdio: "ignore", env: { ...process.env, JARVIS_BESIDE: "1", JARVIS_DATA_DIR: dir, JARVIS_GOOGLE_ADDRESS: `http://127.0.0.1:${pretend.address().port}`, JARVIS_LIVE_ADDRESS: `ws://127.0.0.1:${pretend.address().port}/live`, WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}${asks ? "" : " --use-fake-ui-for-media-stream"} --use-fake-device-for-media-stream${camera ? ` --use-file-for-fake-video-capture=${camera}` : ""}` } });
 let practice;
 const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page" && t.webSocketDebuggerUrl);
@@ -274,6 +274,7 @@ try {
     await ask("remind me to stretch in 20 minutes");
     await until("the list card", () => small.js(`document.querySelector('[data-testid=reminders]')?.innerText.toLowerCase().includes('stretch')`));
     if (shots) await picture(small, "list-card.png");
+    await until("the list card to go by itself", () => small.js(`!document.querySelector('[data-testid=reminders]')`), 12000);
     assert.deepEqual(main.errors, []);
     console.log("10 the first steps, other keys, keys that are refused, and the list card");
   }
@@ -338,6 +339,10 @@ try {
   console.log(`memory at the end: ${Math.round(memory.jarvis_memory / 1048576)} MB in ${memory.jarvis_processes} processes`);
   await invoke("set_google_key", { key: null });
   console.log("all of it works");
+} catch (e) {
+  // What the pretend Google was asked, so that one question too many can be seen.
+  console.log("asked: " + JSON.stringify(typed.received.map((r) => [r.url.slice(-60), r.at % 1000000, typed.answers.length].concat(r.contents?.at(-1)?.parts?.map((p) => (p.text ?? Object.keys(p)[0]).slice(-120))))));
+  throw e;
 } finally {
   practice?.kill(); app.kill(); pretend.close(); await sleep(1200);
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* WebView2 lets go of its files a moment later. */ }

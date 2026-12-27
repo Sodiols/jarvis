@@ -6,9 +6,8 @@ Tests never use the owner's Google key, so these work only against a pretend Goo
 
 - **Hand control** has been tried with a photo of real hands through a pretend camera. Nobody has pinched, thrown or played anything yet, and no real clap has been heard.
 - **CapCut, Canva, Google Docs, YouTube Studio and web code editors** were never tried. The mouse was tested in a window that draws everything itself, like CapCut.
-- **The live view of another window** (seeing it change, clicking through it) has a test that has never run on a real screen.
-- **Typing in other programs** passed in V6. Its test, which now also covers pasting long text, failed three times in V7 at different places while the owner was using the computer. It needs a run on a quiet desktop before anyone can call it good or broken.
-- **A long job in its own window beside the owner** has a test that has never run.
+- **Ticking a box in another program** failed once in about ten runs, with an unknown cause.
+- **Pressing the shortcuts** by keyboard was last tested in V6. V7 checks only that Windows knows them.
 - The first-time microphone question is tested up to JARVIS standing still and clickable. The click on "Allow" itself was not.
 
 ## Limits

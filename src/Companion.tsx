@@ -150,9 +150,10 @@ export function Companion() {
   const rest = config?.companion_stays === false && !busy && !typing && !show && !waiting.length && !due.length && !recording && !over && !kept && !problem;
   useEffect(() => {
     setNow(Date.now());
-    const settle = setTimeout(() => setNow(Date.now()), 4100);
+    // The light settles first, and what was just done or added goes later. Without a look at the clock then, it would stay.
+    const settle = [4100, LINGER_MS + 1100].map((ms) => setTimeout(() => setNow(Date.now()), ms));
     const leave = rest ? setTimeout(() => void api.companionShow(false), LINGER_MS) : undefined;
-    return () => { clearTimeout(settle); clearTimeout(leave); };
+    return () => { settle.forEach(clearTimeout); clearTimeout(leave); };
   }, [rest, lastDone]);
 
   // He stands still, and next to the mouse can be clicked, only while something waits for a click.

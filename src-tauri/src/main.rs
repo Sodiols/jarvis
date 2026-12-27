@@ -475,8 +475,8 @@ fn at_dashboard(handle: &AppHandle) -> bool {
 
 fn main() {
     let mut app = tauri::Builder::default();
-    // A second launch brings the first window forward instead of opening the same database twice. A test has its own.
-    if std::env::var_os("JARVIS_DATA_DIR").is_none() {
+    // A second launch brings the first window forward instead of opening the same database twice. A test with a folder of its own may run beside it.
+    if std::env::var_os("JARVIS_BESIDE").is_none() {
         app = app.plugin(tauri_plugin_single_instance::init(|handle, _, _| show(handle)));
     }
     app

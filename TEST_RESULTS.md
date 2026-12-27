@@ -12,16 +12,16 @@ Run on 2026-12-27 on Windows 11, with the release build. "Pretend Google" is a s
 
 ## The running app, `tests/v7.e2e.mjs`
 
-On a desktop nobody sees, with pretend Google and a film of real hands as the camera.
+With pretend Google and a film of real hands as the camera. Parts 1 to 7 on the real screen, 8 to 10 on a desktop nobody sees.
 
 | Part | Result |
 |---|---|
 | 1 A drawing opens in its own panel | Passed |
 | 2 "Add another step" changes the same panel, and boxes can be asked about | Passed |
 | 3 Moves, grows, full screen, pinned, tiled, closed, brought back | Passed |
-| 4 A live window, and clicks through it | **Never run**: needs the real screen |
+| 4 A window floats live: it changes with the real one, and clicks reach the real one | Passed |
 | 5 A web page floats live and can't use JARVIS's commands | Passed |
-| 6 Five characters, three sizes | Passed. Following the real mouse is left out here |
+| 6 Five characters, three sizes | Passed, with the real mouse followed |
 | 7 Hand window: camera light, answer in panes, camera off | Passed |
 | 9 Stands still and can be clicked while something waits for a yes | Passed. Not with a real mouse |
 | 10 First start, changing shortcuts, refused shortcuts, list card | Passed |
@@ -30,10 +30,13 @@ On a desktop nobody sees, with pretend Google and a film of real hands as the ca
 
 | Test | Result |
 |---|---|
-| `the_mouse` | Passed twice |
-| `presses_and_types` | **Failed three times** in V7, each time at another place, while the owner was using the computer. Not run on a quiet desktop since |
-| `own_window` | **Never run** |
-| `npm run test:app` (the V6 app test) | **Not run with V7** |
+| `the_mouse`: things without names | Passed |
+| `presses_and_types_in_a_real_window` | Passed three times in a row. Earlier failures came from the test: its old text box doesn't know Ctrl+A, and it could run together with the next one. Ticking a box failed once and not again; the cause is unknown |
+| `presses_and_types_in_a_web_page` | Passed |
+| `own_window`: a long job beside the owner | Passed |
+| `npm run test:app`, the older full app test | Passed once with the last build, all parts but 9e. The project's rule asks for three times. 9e, pressing the shortcuts, is left out when a named build is tested |
+
+What these runs found and what was fixed: the list card never went away by itself, and a clipboard that another program held for a moment was taken for empty, which could lose what the owner had copied.
 
 ## Memory and processor
 

@@ -17,7 +17,7 @@ States: **Verified** (tried for real or in a test that uses the real thing), **B
 | 9 | Memory page | A 2:37 | Verified | |
 | 10 | Choice of AI | A 2:37 | Partly | Google and the AI on this PC |
 | 11 | Five characters, each with its own voice | A 2:47 | Verified | Their Google voices need the real Google |
-| 12 | Three sizes, one at the cursor | A 3:02 | Verified | The owner used it at the mouse on 2026-12-27. Standing still for a click is tested, not yet with a real mouse |
+| 12 | Three sizes, one at the cursor | A 3:02 | Verified | The owner used it at the mouse on 2026-12-27. Following and standing still are tested |
 | 13 | Text only, or voice and text | A 3:22 | Verified | |
 | 14 | Setup in steps: look, permissions, AI, voice, keys | A 4:00, B 2:50 | Verified | Gone through in the running app |
 | 15 | Moves to where it works, with "working in ..." | A 0:50 | Built | Seen at work in the small size |
@@ -28,7 +28,7 @@ States: **Verified** (tried for real or in a test that uses the real thing), **B
 | 20 | Flowchart with branches and loops | B 0:50 | Built | Real Google |
 | 21 | Replies to a comment and confirms it was posted | B 1:04 | Partly | Always asks before posting, on purpose |
 | 22 | Answers inside a Google Doc | B 1:11 | Partly | Never tried |
-| 23 | Long job across tabs by a helper, while talking goes on | B 7:12 | Built | Real Google and real tabs. Working beside the owner: test waiting for a free desktop |
+| 23 | Long job across tabs by a helper, while talking goes on | B 7:12 | Built | Real Google and real tabs. Working beside the owner is tested |
 | 24 | Opens a tab with tomorrow's weather | B 8:00 | Built | Real Google |
 | 25 | Graphs, timelines, molecules, turning 3D models, plans and lists | B 5:53 | Built | Real Google |
 | 26 | Skills, connections, routines | B 8:21 | Partly | Skills that run commands are left out on purpose. Accounts need the owner |

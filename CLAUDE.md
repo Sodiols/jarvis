@@ -20,4 +20,4 @@ Run the app test only while the owner's JARVIS is closed: it speaks aloud, and a
 
 Tests that open real windows run only by name: `works_the_real_desktop`, `presses_and_types`, `the_mouse`, `own_window`, `records`, `looks`.
 
-`node tests/v7.e2e.mjs` drives panels, characters, sizes and the hand window. With `JARVIS_DATA_DIR` set, as in both app tests, a second JARVIS runs beside the owner's. Named parts only: `JARVIS_ONLY=8`, `8h`, `8p` (memory and processor), `9` (stands still for a click), `10` (first start). What is not proven is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+`node tests/v7.e2e.mjs` drives panels, characters, sizes and the hand window. It sets `JARVIS_BESIDE`, so it runs beside the owner's JARVIS. `npm run test:app` can't. Named parts only: `JARVIS_ONLY=8`, `8h`, `8p` (memory and processor), `9` (stands still for a click), `10` (first start). What is not proven is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

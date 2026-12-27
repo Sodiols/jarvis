@@ -4,8 +4,8 @@ Goal: [PROJECT_GOAL.md](PROJECT_GOAL.md). Checklist, feature by feature: [VIDEO_
 
 ## Still to do
 
-1. On a quiet desktop, with nobody at the mouse, about ten minutes: `node tests/v7.e2e.mjs` in full (part 4 has never run), the core tests `presses_and_types`, `the_mouse` and `own_window`, and `npm run test:app` three times. That one speaks aloud.
-2. Fix what they find. What is unproven is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and what was run in [TEST_RESULTS.md](TEST_RESULTS.md).
+1. Run `npm run test:app` twice more, once without `JARVIS_EXE` so that the shortcuts are pressed too. It needs a quiet desktop and speaks aloud.
+2. What is unproven is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and what was run in [TEST_RESULTS.md](TEST_RESULTS.md).
 3. Look at what the hand window leaves in memory after it closes (about 85 MB).
 
 ## Only the owner can try

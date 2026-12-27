@@ -1093,6 +1093,8 @@ public class P : Form {
     Controls.Add(new Label { Text = "Search box", Location = new Point(10, 115) }); Controls.Add(new TextBox { AccessibleName = "Search box", Location = new Point(120, 112), Width = 250 });
     Controls.Add(new Label { Text = "Password", Location = new Point(10, 145) }); Controls.Add(new TextBox { AccessibleName = "Your pin", UseSystemPasswordChar = true, Location = new Point(120, 142), Width = 250 });
     Controls.Add(new TextBox { AccessibleName = "Notes", Multiline = true, Location = new Point(10, 180), Size = new Size(490, 170) });
+    // Text boxes this old do not know Ctrl+A by themselves.
+    KeyPreview = true; KeyDown += (o, e) => { var t = ActiveControl as TextBox; if (e.Control && e.KeyCode == Keys.A && t != null) { t.SelectAll(); e.SuppressKeyPress = true; } };
     Controls.Add(log);
   }
 }"#;
@@ -1169,6 +1171,7 @@ fn presses_and_types_in_a_real_window() {
         jarvis_core::input::type_text(&window, "copied before", Some("Search box"), &jarvis_core::tools::Token::new(Duration::from_secs(9))).unwrap();
         assert_eq!(run("press select all").status, Status::Completed);
         assert_eq!(run("press copy").status, Status::Completed);
+        assert!(jarvis_core::input::clipboard().is_some_and(|c| c.contains("copied before")), "nothing was copied");
         let code = "function find(list) {\n    if (!list) {\n        return -1;\n    }\n}";
         desktop::focus(&window);
         let (_, read) = jarvis_core::input::type_text(&window, code, Some("Notes"), &jarvis_core::tools::Token::new(Duration::from_secs(9))).unwrap();
@@ -1405,6 +1408,8 @@ public class P : Form {
 #[test]
 #[ignore = "opens a separate Chrome and uses the keyboard for a few seconds"]
 fn presses_and_types_in_a_web_page() {
+    // Both typing tests need the keyboard, so never at the same time.
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
     use jarvis_core::{desktop, screen};
     let rig = Rig::new();
     let page = rig.dir.join("page.html");

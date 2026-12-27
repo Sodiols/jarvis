@@ -313,12 +313,22 @@ pub fn hand_gone() {
     }
 }
 
-/// The text on the clipboard. Only read when the owner asks to paste.
+/// Opens the clipboard. Another program may hold it for a moment, as Windows' clipboard history does after every copy.
+fn open_clipboard() -> bool {
+    (0..20).any(|n| {
+        if n > 0 { sleep(Duration::from_millis(25)); }
+        unsafe { windows::Win32::System::DataExchange::OpenClipboard(None) }.is_ok()
+    })
+}
+
+/// The text on the clipboard. Only read when the owner asks to paste, and to put it back after a paste of our own.
 pub fn clipboard() -> Option<String> {
-    use windows::Win32::System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, Memory::{GlobalLock, GlobalSize, GlobalUnlock}};
+    use windows::Win32::System::{DataExchange::{CloseClipboard, GetClipboardData}, Memory::{GlobalLock, GlobalSize, GlobalUnlock}};
     const UNICODE_TEXT: u32 = 13;
     unsafe {
-        OpenClipboard(None).ok()?;
+        if !open_clipboard() {
+            return None;
+        }
         let words = GetClipboardData(UNICODE_TEXT).ok().and_then(|h| {
             let memory = windows::Win32::Foundation::HGLOBAL(h.0);
             let from = GlobalLock(memory).cast::<u16>();
@@ -337,7 +347,7 @@ pub fn clipboard() -> Option<String> {
 
 /// Puts text on the clipboard.
 fn set_clipboard(text: &str) -> bool {
-    use windows::Win32::{Foundation::HANDLE, System::{DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData}, Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE}}};
+    use windows::Win32::{Foundation::HANDLE, System::{DataExchange::{CloseClipboard, EmptyClipboard, SetClipboardData}, Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE}}};
     let wide: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).collect();
     unsafe {
         let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return false };
@@ -347,23 +357,14 @@ fn set_clipboard(text: &str) -> bool {
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), to, wide.len());
         let _ = GlobalUnlock(memory);
-        // Another program may be using the clipboard for a moment.
-        for _ in 0..10 {
-            if OpenClipboard(None).is_ok() {
-                // From here on the memory belongs to Windows.
-                let done = EmptyClipboard().is_ok() && SetClipboardData(13, Some(HANDLE(memory.0))).is_ok();
-                let _ = CloseClipboard();
-                return done;
-            }
-            sleep(Duration::from_millis(30));
+        if !open_clipboard() {
+            return false;
         }
-        false
+        // From here on the memory belongs to Windows.
+        let done = EmptyClipboard().is_ok() && SetClipboardData(13, Some(HANDLE(memory.0))).is_ok();
+        let _ = CloseClipboard();
+        done
     }
-}
-
-/// Whether the clipboard holds something that isn't text, such as a picture, which couldn't be put back.
-fn clipboard_is_precious() -> bool {
-    unsafe { windows::Win32::System::DataExchange::CountClipboardFormats() > 0 && clipboard().is_none() }
 }
 
 /// Selects words that a program shows, and returns what is selected afterwards.
@@ -543,9 +544,11 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
     let before = value(&e).unwrap_or_default();
     hands_off(token)?;
     // Editors add their own indentation to typed lines, so longer texts go in at once, and the clipboard is put back.
-    if (text.contains('\n') || text.chars().count() > 280) && !clipboard_is_precious() {
+    if text.contains('\n') || text.chars().count() > 280 {
         let kept = clipboard();
-        if set_clipboard(text) {
+        // Something that isn't text, such as a picture, or that couldn't be read, couldn't be put back either.
+        let safe = kept.is_some() || unsafe { windows::Win32::System::DataExchange::CountClipboardFormats() } == 0;
+        if safe && set_clipboard(text) {
             let sent = desktop::front() == window.handle && emit(&[key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
             let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
             let (wanted, had) = (flat(text), flat(&before));
