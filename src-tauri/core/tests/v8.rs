@@ -463,3 +463,27 @@ fn he_reads_in_his_own_voice_and_keeps_private_things_here() {
     assert_eq!(asked.lock().unwrap().len(), 4, "nothing of that was sent");
     rig.engine.set_google_key(None).unwrap();
 }
+
+/// Who made him is known without any AI, and every AI he thinks with is told the same.
+#[test]
+fn he_was_made_by_sodiol_sayem_and_says_so() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    for (text, begins) in [("who made you?", "I was made by Sodiol Sayem, my creator and developer."), ("were you made by Google?", "No, Google didn't make me. I was made by Sodiol Sayem"), ("tell me about Sodiol Sayem", "Sodiol Sayem is a full-stack developer from Sylhet, Bangladesh, and the one who made me.")] {
+        let t = rig.ask(text);
+        let said = t.result.unwrap();
+        assert!(t.status == Status::Completed && said.starts_with(begins), "{said}");
+        for part in ["Meka Agency", "**Husnalogy (husnalogy.com):**", "**TARA:**", "**Epic Elites:**", "**PriChat:**", "Next.js", "[his portfolio](https://sodiol-sayem.vercel.app)"] { assert!(said.contains(part), "{part}: {said}"); }
+    }
+    // Any other question about him goes to Google, which knows the same from its rules, written and spoken.
+    let asked = typed_google(vec![says(json!([{"text": "He built PriChat with Supabase and WebRTC."}]))]);
+    let (mut google, _seen) = talk(&rig);
+    rig.engine.hang_up();
+    let _ = google.close(None);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(rig.ask("how did Sodiol build the calls in his chat app?").status, Status::Completed);
+    let rules = asked.lock().unwrap()[0].1["systemInstruction"].to_string();
+    for part in ["You were created by Sodiol Sayem", "Never say or suggest that Google", "WebRTC", "is private and is not part of this"] { assert!(rules.contains(part), "{part}"); }
+    assert!(!rules.contains("{creator}") && !jarvis_core::ai::rules().contains("{creator}") && jarvis_core::ai::rules().contains("Sodiol Sayem made me"));
+    rig.engine.set_google_key(None).unwrap();
+}

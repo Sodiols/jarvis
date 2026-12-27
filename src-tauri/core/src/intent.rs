@@ -24,6 +24,9 @@ pub fn parse(input: &str, now: &ZonedDateTime) -> Option<Intent> {
     while let Some(rest) = after(text, &["hey jarvis", "jarvis", "hey", "ok", "okay", "please", "can you", "could you", "would you", "will you", "i want you to", "i'd like you to"]) {
         text = rest;
     }
+    if let Some(of) = creator(text) {
+        return Some(Intent { tool: "about.creator", args: json!({ "of": of }) });
+    }
     // Before the end is trimmed, because every character of what is typed counts.
     if let Some(intent) = typing(text) {
         return Some(intent);
@@ -463,6 +466,35 @@ pub fn swallows(tool: &str, text: &str) -> bool {
     })
 }
 
+/// Whether somebody asks who made him: "me", "him" for a question about Sodiol, or the company they think did it.
+/// Only whole questions, because "who made you say that" and "did Google make a phone" are about something else.
+fn creator(text: &str) -> Option<&'static str> {
+    const MADE: &[&str] = &["made", "make", "makes", "created", "create", "built", "build", "developed", "develop", "designed", "design", "programmed", "coded", "invented", "owns"];
+    const COMPANIES: &[(&str, &str)] = &[("google", "Google"), ("openai", "OpenAI"), ("chatgpt", "OpenAI"), ("microsoft", "Microsoft"), ("apple", "Apple"), ("anthropic", "Anthropic"), ("amazon", "Amazon"), ("meta", "Meta")];
+    let flat = text.to_lowercase().replace('\u{2019}', "'").replace("who's", "who is").replace("open ai", "openai");
+    let all: Vec<&str> = flat.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = match all.as_slice() { ["tell", "me", rest @ ..] | ["do", "you", "know", rest @ ..] | ["so" | "and" | "but", rest @ ..] => rest.to_vec(), _ => all };
+    let words: Vec<&str> = words.into_iter().filter(|w| !["actually", "really", "exactly", "originally", "please", "sir"].contains(w)).collect();
+    let made = |w: &str| MADE.contains(&w);
+    let role = |w: &[&str]| matches!(w, ["your", "creator" | "developer" | "maker" | "founder" | "author" | "programmer" | "inventor" | "engineer" | "designer"] | ["your", "creator", "and", "developer"]);
+    let you = |w: &str| ["you", "jarvis"].contains(&w);
+    let company = |w: &[&str]| w.iter().find_map(|w| COMPANIES.iter().find(|c| c.0 == *w).map(|c| c.1));
+    let sodiol = |w: &[&str]| matches!(w, ["sodiol"] | ["sodiol", "sayem"]);
+    match words.as_slice() {
+        ["who", m, y] if made(m) && you(y) => Some("me"),
+        ["who", "has" | "had", m, y] if made(m) && you(y) => Some("me"),
+        ["who", "you", "were" | "are", m, "by"] | ["who", "were" | "are" | "was" | "is", "you" | "jarvis", m, "by"] | ["by", "whom", "were" | "are", "you", m] if made(m) => Some("me"),
+        ["who", "is" | "are" | "was", rest @ ..] | ["about", rest @ ..] | ["what", "do", "you", "know", "about", rest @ ..] | ["name", rest @ ..] if role(rest) => Some("me"),
+        ["who", "is", rest @ ..] | ["about", rest @ ..] | ["everything", "about", rest @ ..] | ["more", "about", rest @ ..] | ["what", "do", "you", "know", "about", rest @ ..] if sodiol(rest) => Some("him"),
+        ["everything" | "more", "about", rest @ ..] if role(rest) => Some("him"),
+        ["were" | "are" | "was" | "is", y, m, "by" | "at" | "from", rest @ ..] if you(y) && made(m) && rest.len() <= 3 => Some(company(rest).unwrap_or("me")),
+        ["are" | "is", y, "from" | "by", rest @ ..] if you(y) && rest.len() <= 2 => company(rest),
+        ["did" | "does", c, m, y] if made(m) && you(y) => company(&[c]),
+        ["is", c, rest @ ..] if role(rest) => company(&[c]),
+        _ => None,
+    }
+}
+
 /// True for the part of a request that asks for an explanation: "... and explain the first section".
 pub fn wants_explaining(text: &str) -> bool {
     after(text.trim(), &["explain", "summarize", "summarise", "tell me", "teach me", "compare", "describe", "read"]).is_some()
@@ -510,6 +542,23 @@ mod tests {
     fn tool(text: &str) -> Option<(&'static str, Value)> {
         let now = "2026-12-25T15:00:00[Asia/Dhaka]".parse().unwrap();
         parse(text, &now).map(|i| (i.tool, i.args))
+    }
+
+    #[test]
+    fn knows_who_made_him() {
+        let of = |t: &str| tool(t).filter(|(name, _)| *name == "about.creator").map(|(_, a)| a["of"].as_str().unwrap().to_string());
+        for text in ["Who made you?", "who created you", "hey jarvis, who built you?", "Who's your creator?", "who is your developer", "tell me about your creator", "who has developed you", "who are you made by", "who were you created by?", "so who actually made JARVIS", "do you know who made you", "are you made by Sodiol?"] {
+            assert_eq!(of(text).as_deref(), Some("me"), "{text}");
+        }
+        for text in ["who is Sodiol Sayem?", "Who's Sodiol", "tell me about Sodiol Sayem", "what do you know about Sodiol?", "tell me everything about your creator", "tell me more about Sodiol Sayem"] {
+            assert_eq!(of(text).as_deref(), Some("him"), "{text}");
+        }
+        for (text, company) in [("were you made by Google?", "Google"), ("did google create you", "Google"), ("are you from OpenAI", "OpenAI"), ("is Google your creator?", "Google"), ("Did Microsoft make you?", "Microsoft"), ("are you built by open ai", "OpenAI")] {
+            assert_eq!(of(text).as_deref(), Some(company), "{text}");
+        }
+        for text in ["who made you say that", "who made this website", "did Google make a new phone", "who is your favourite singer", "who is my creator", "who built the Eiffel Tower", "make a video about Sodiol", "who owns Google", "tell me about Google", "remind me to call Sodiol", "are you from Mars", "open Google"] {
+            assert_eq!(of(text), None, "{text}");
+        }
     }
 
     #[test]

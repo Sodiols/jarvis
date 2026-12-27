@@ -294,7 +294,7 @@ impl Config {
 
     /// What the owner is likely to say: their own words first, then names and terms that listening often gets wrong.
     pub fn vocabulary(&self) -> Vec<String> {
-        const USUAL: &str = "JARVIS, Google Chrome, VS Code, YouTube, GitHub, React, Next.js, TypeScript, Tailwind, Supabase, Claude Code, Codex, CapCut, Canva, Photoshop, Premiere Pro, Figma, Notepad, Excel, WhatsApp, Facebook, Gmail, contrast, exposure, brightness, saturation, temperature, opacity, timeline, clip, caption, subtitle, transition, keyframe, template, export, square, portrait, thumbnail, playlist, browser tab, Bangla, Dhaka, taka";
+        const USUAL: &str = "JARVIS, Sodiol Sayem, Sylhet, Google Chrome, VS Code, YouTube, GitHub, React, Next.js, TypeScript, Tailwind, Supabase, Claude Code, Codex, CapCut, Canva, Photoshop, Premiere Pro, Figma, Notepad, Excel, WhatsApp, Facebook, Gmail, contrast, exposure, brightness, saturation, temperature, opacity, timeline, clip, caption, subtitle, transition, keyframe, template, export, square, portrait, thumbnail, playlist, browser tab, Bangla, Dhaka, taka";
         let mut all: Vec<String> = vec![];
         for word in self.my_words.split([',', '\n']).chain([self.owner_name.as_str()]).chain(USUAL.split(',')).map(str::trim).filter(|w| !w.is_empty() && w.chars().count() <= 60) {
             if !all.iter().any(|w| w.eq_ignore_ascii_case(word)) {

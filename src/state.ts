@@ -35,13 +35,13 @@ export type Mic = "off" | "listening" | "hearing" | "connecting" | "live";
 /** The part of an answer that is read aloud: the opening, without markup. The rest is for reading. */
 export function aloud(task: Pick<Task, "tool" | "result" | "error" | "progress">): string {
   const whole = task.result ?? task.error ?? (task.tool === "chat" ? task.progress : null) ?? "";
-  const written = task.tool === "chat" || task.tool === "screen.explain" || task.tool === "web.research" || task.tool === "knowledge.ask" || task.tool === "job.run";
+  const written = task.tool === "chat" || task.tool === "about.creator" || task.tool === "screen.explain" || task.tool === "web.research" || task.tool === "knowledge.ask" || task.tool === "job.run";
   const opening = written ? whole.split(/\n\s*\n/)[0]! : whole.replace(/\n+/g, " ");
   return opening.replace(/```[\s\S]*?(```|$)/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "").replace(/[*_`#|$]/g, "");
 }
 
 /** The requests whose result is something to read, and so gets the large panel. */
-export const isWritten = (t: Task) => ["chat", "web.research", "screen.explain", "screen.guide", "answer.show", "project.handover", "knowledge.ask", "job.run", "history.recent"].includes(t.tool ?? "") || (t.tool === "steps" && (t.result?.length ?? 0) > 220);
+export const isWritten = (t: Task) => ["chat", "about.creator", "web.research", "screen.explain", "screen.guide", "answer.show", "project.handover", "knowledge.ask", "job.run", "history.recent"].includes(t.tool ?? "") || (t.tool === "steps" && (t.result?.length ?? 0) > 220);
 
 /** The part of a growing answer that is ready to be read aloud: whole sentences only, unless it is finished. */
 export function ready(text: string, from: number, finished: boolean): string {

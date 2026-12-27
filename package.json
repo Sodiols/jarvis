@@ -1,5 +1,6 @@
 {
   "name": "jarvis",
+  "author": "Sodiol Sayem (https://sodiol-sayem.vercel.app)",
   "private": true,
   "version": "0.1.0",
   "type": "module",

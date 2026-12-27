@@ -99,6 +99,9 @@ impl Engine {
         thread::spawn(move || loop {
             thread::sleep(Duration::from_secs(30));
             let Some(engine) = weak.upgrade() else { return };
+            if engine.config().ai_enabled {
+                engine.brain.prepare();
+            }
             let _ = engine.read_knowledge();
             drop(engine);
             thread::sleep(Duration::from_secs(20 * 60));

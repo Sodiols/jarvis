@@ -23,5 +23,4 @@ Run at most two of these at a time. When this laptop is overloaded, windows take
 ## Next
 
 1. The owner's [checklist](OWNER_CHECKLIST.md). Likely first: whether `en-IN` hears them better than `en-US` did, and how CapCut takes a number.
-2. Why a spoken request takes 16 seconds without Google (KNOWN_ISSUES.md).
-3. After the owner's yes to paying, and only then: a stronger model for the plans of long jobs, as described in [MODELS.md](MODELS.md).
+2. After the owner's yes to paying, and only then: a stronger model for the plans of long jobs, as described in [MODELS.md](MODELS.md).

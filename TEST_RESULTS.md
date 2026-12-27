@@ -1,5 +1,17 @@
 # Test results
 
+## 2026-12-28: faster without Google, and who made him
+
+| What | Before | After | How |
+|---|---|---|---|
+| Spoken request without Google, from letting go of the button | about 16 s | 5.9 s | The app, computer voice |
+| The same in the core, four runs after the rules were kept | 15.4 s | 4.5 to 5.1 s | Computer voice |
+| Offline AI's exam, known requests | 27 of 30 | 28 of 30 | |
+| Offline AI's exam, new requests | 16 of 20 | 14, 15, 16 and 16 of 20 | Differs from run to run. No false claims |
+| "Who made you?" and 5 questions in unusual words, offline | "I was created by my developers" | 5 of 5 right, also "I do not know how old" he is | The AI on this PC |
+
+The time went into reading the same rules again at every start of the offline AI, about six seconds. That Google's own models say the same about his maker was not tried: they are given the same words.
+
 ## V8.1, 2026-12-27 in the evening
 
 **Window**: a real window made for testing, on a desktop nobody sees. **App**: the release build on such a desktop. **Pretend**: a stand-in for Google on this PC. **Real screen**: the owner's desktop while nobody used it. Nothing here used the real Google, the owner's voice, or CapCut.

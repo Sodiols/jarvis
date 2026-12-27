@@ -13,7 +13,7 @@
 - **Windows shows a new value, but did the program take it?** Fields and old sliders are changed the way a person would, and the test editor's own log agrees. Another program could still ignore it, and JARVIS would not know.
 - Qt, WPF and similar programs get their text typed instead, because they may ignore a value given directly. Tried with none of them.
 - His voice while talking and while reading come from two Google services with the same voice name. Whether they sound the same was not heard.
-- **Without Google, a spoken request takes about 16 seconds** in the app test, although listening alone takes 2. The offline AI is probably loading at the same time. Not looked into, and not compared with V7.
+- **Without Google, a spoken request takes 4.5 to 6 seconds** from letting go of the button. About 1.2 are listening, the rest is the offline AI writing its answer at 11 pieces a second, which is this laptop's limit.
 - Private results are read by Windows' voice on purpose, so there are still two voices.
 - Claims are recognised in English wordings that are listed in `truth.rs`. An unusual one can slip through in writing; aloud too.
 - "From the original" is known until JARVIS is closed, or 20 minutes pass without a change.

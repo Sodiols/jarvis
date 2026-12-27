@@ -11,6 +11,7 @@
 - A new setting goes into `NEWER` in `config.rs`, or V7 starts in observer mode. `tests/turns.e2e.mjs` checks it with the real V7.
 - What the owner's words mean for the work at hand is read in `session.rs`, by grammar and not by example phrases. Voice and typing both use it.
 - Everything JARVIS says or writes is in English.
+- Sodiol Sayem made JARVIS. What he may say about him is in `core/src/creator.txt`, only from the public portfolio. The app must never say that a company made him.
 - A new ability is one entry in `TOOLS` plus an `execute` and a `verify` arm in `core/src/tools.rs`, a phrase in `intent.rs`, and a test. Nothing may run outside `Engine::submit`; speech recognition (`Engine::hear`) only returns text.
 - Pressing and typing in other programs (`core/src/input.rs`) must keep its off-limits list and go through `must_ask`.
 - Never add a tool that takes a shell command or an arbitrary program path. Destructive tools always ask, in every mode. What the owner asks for in other programs doesn't (`must_ask`, `input::Harm`): don't add questions there.

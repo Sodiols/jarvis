@@ -310,8 +310,9 @@ export function Settings(p: SettingsProps) {
         <>
           <Heading>About</Heading>
           <Row title="JARVIS"><span>Version {boot.version}</span></Row>
+          <Row title="Created by" about="Full-stack developer from Sylhet, Bangladesh."><button type="button" className={link} onClick={() => void api.openLink("https://sodiol-sayem.vercel.app").catch(() => {})}>Sodiol Sayem</button></Row>
           <Row title="Your data" about="History, tasks, memories and settings, stored only on this PC."><p className="selectable font-mono text-xs break-all">{boot.folder}</p></Row>
-          <Row title="Made with" about="Gemma 4 by Google (Apache 2.0), Whisper by OpenAI (MIT), llama.cpp and whisper.cpp (MIT), KaTeX (MIT), Tauri (MIT or Apache 2.0). Weather data by Open-Meteo.com (CC BY 4.0)." />
+          <Row title="Built with" about="Gemma 4 by Google (Apache 2.0), Whisper by OpenAI (MIT), llama.cpp and whisper.cpp (MIT), KaTeX (MIT), Tauri (MIT or Apache 2.0). Weather data by Open-Meteo.com (CC BY 4.0)." />
         </>
       );
   }

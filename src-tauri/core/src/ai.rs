@@ -64,6 +64,10 @@ struct Server {
     url: String,
     key: String,
     used: Instant,
+    /// Whether what it has read last begins with the rules, so that the next request goes on from there.
+    knows_rules: bool,
+    /// Whether a request has used it.
+    asked: bool,
 }
 
 impl Drop for Server {
@@ -88,7 +92,64 @@ fn broken(why: impl std::fmt::Display) -> Fail {
     Fail::Error(format!("The AI on this computer had a problem: {why}"), "Try again. Typed commands still work without it.".into())
 }
 
+/// Asks the server something and returns its answer as JSON.
+fn call(url: &str, key: &str, path: &str, body: Value) -> Option<Value> {
+    let answer = ureq::post(format!("{url}{path}")).header("Authorization", &format!("Bearer {key}")).header("Content-Type", "application/json").send(body.to_string()).ok()?;
+    serde_json::from_str(&answer.into_body().read_to_string().ok()?).ok()
+}
+
 impl Brain {
+    /// Where the state after reading the rules is kept. Reading them takes about six seconds on a laptop, loading this a
+    /// twentieth of one. It holds the rules only, nothing of the owner. Its name changes with the rules and the model.
+    fn state(&self) -> Option<(PathBuf, String)> {
+        use std::hash::{Hash, Hasher};
+        let folder = self.folder.join("state");
+        std::fs::create_dir_all(&folder).ok()?;
+        let mut h = std::hash::DefaultHasher::new();
+        rules().hash(&mut h);
+        for file in [self.model(), self.program()] {
+            let facts = std::fs::metadata(file).ok()?;
+            (facts.len(), facts.modified().ok()).hash(&mut h);
+        }
+        Some((folder, format!("rules-{:016x}.bin", h.finish())))
+    }
+
+    /// Reads the rules ahead of the first request, once after an update, and gives the memory back at once.
+    pub fn prepare(&self) {
+        if !self.can_think() || self.state().is_none_or(|(folder, name)| folder.join(name).is_file()) || self.lock().is_some() {
+            return;
+        }
+        if self.wake(&Token::new(Duration::from_secs(120))).is_ok() {
+            let mut slot = self.lock();
+            // Unless somebody has asked for something meanwhile.
+            if slot.as_ref().is_some_and(|s| !s.asked) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Makes the server know the rules: from the kept state, or by reading them once and keeping it.
+    fn learn(&self, url: &str, key: &str) -> bool {
+        let Some((folder, name)) = self.state() else { return false };
+        if folder.join(&name).is_file() && call(url, key, "/slots/0?action=restore", json!({ "filename": name })).is_some_and(|a| a["n_restored"].as_u64().unwrap_or(0) > 0) {
+            return true;
+        }
+        const HERE: &str = "@@HERE@@";
+        let messages = json!([{ "role": "system", "content": rules() }, { "role": "user", "content": HERE }]);
+        let whole = call(url, key, "/apply-template", json!({ "messages": messages, "chat_template_kwargs": { "enable_thinking": false } }));
+        let Some(start) = whole.as_ref().and_then(|w| w["prompt"].as_str()).and_then(|p| p.split(HERE).next()) else { return false };
+        if call(url, key, "/completion", json!({ "prompt": start, "n_predict": 0, "cache_prompt": true })).is_none() {
+            return false;
+        }
+        if call(url, key, "/slots/0?action=save", json!({ "filename": name })).is_some_and(|a| a["n_saved"].as_u64().unwrap_or(0) > 0) {
+            // The states of older rules are of no use any more.
+            for old in std::fs::read_dir(&folder).into_iter().flatten().flatten().filter(|f| f.file_name().to_str().is_some_and(|n| n.starts_with("rules-") && n.ends_with(".bin") && n != name)) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        true
+    }
+
     pub fn new(folder: PathBuf) -> Brain {
         Brain { folder, server: Mutex::new(None) }
     }
@@ -137,7 +198,11 @@ impl Brain {
         *slot = None;
         let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(broken)?.port();
         let key = secret()?;
-        let child = Command::new(self.program())
+        let mut command = Command::new(self.program());
+        if let Some((folder, _)) = self.state() {
+            command.arg("--slot-save-path").arg(folder);
+        }
+        let child = command
             .arg("-m")
             .arg(self.model())
             .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-c", "8192", "-np", "1", "-t", "6", "--jinja"])
@@ -154,7 +219,7 @@ impl Brain {
             let _ = child.kill();
             return Err(broken("Windows would not supervise it"));
         };
-        let mut server = Server { child, _job: job, url: format!("http://127.0.0.1:{port}"), key, used: Instant::now() };
+        let mut server = Server { child, _job: job, url: format!("http://127.0.0.1:{port}"), key, used: Instant::now(), knows_rules: false, asked: false };
         let began = Instant::now();
         while ureq::get(format!("{}/health", server.url)).call().is_err() {
             token.check()?;
@@ -166,6 +231,7 @@ impl Brain {
             }
             thread::sleep(Duration::from_millis(100));
         }
+        server.knows_rules = self.learn(&server.url, &server.key);
         server.used = Instant::now();
         let reach = (server.url.clone(), server.key.clone());
         *slot = Some(server);
@@ -183,9 +249,15 @@ impl Brain {
 
     fn answer(&self, messages: &Value, may_talk: bool, token: &Token, heard: &dyn Fn(&str)) -> Result<Option<Reply>, Fail> {
         let (url, key) = self.wake(token)?;
+        // After explaining something it has other words in mind.
+        if let Some(s) = self.lock().as_mut() { s.asked = true; }
+        if self.lock().as_ref().is_some_and(|s| !s.knows_rules) {
+            let knows = self.learn(&url, &key);
+            if let Some(s) = self.lock().as_mut() { s.knows_rules = knows; }
+        }
         let body = json!({
             "messages": messages, "stream": true, "temperature": 0.3, "max_tokens": 600,
-            "response_format": { "type": "json_schema", "json_schema": { "name": "reply", "strict": true, "schema": choices(may_talk) } },
+            "grammar": choices(may_talk),
             "chat_template_kwargs": { "enable_thinking": false },
         });
         let lines = lines(move || {
@@ -231,6 +303,7 @@ impl Brain {
     /// Answers in plain words, without choosing an action. For explaining something JARVIS has already read.
     pub fn explain(&self, rules: &str, about: &str, token: &Token, heard: &dyn Fn(&str)) -> Result<String, Fail> {
         let (url, key) = self.wake(token)?;
+        if let Some(s) = self.lock().as_mut() { s.knows_rules = false; s.asked = true; }
         let body = json!({
             "messages": [{ "role": "system", "content": rules }, { "role": "user", "content": about }],
             "stream": true, "temperature": 0.2, "max_tokens": 450, "chat_template_kwargs": { "enable_thinking": false },
@@ -351,25 +424,31 @@ fn spoken(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The only shapes the model can answer in: talk, or one listed action. "do" comes first, so it has to decide before
-/// it can speak; when it could speak first, it claimed to have done things it hadn't.
-fn choices(may_talk: bool) -> Value {
+/// The only answers the AI on this computer can write: talking, or one of the actions with its fields. "do" comes first, so
+/// it has to decide before it can speak; when it could speak first, it claimed to have done things it hadn't. A grammar instead of
+/// a JSON schema, because a schema lets it write spaces and line breaks, and each of them costs a tenth of a second.
+fn choices(may_talk: bool) -> String {
     let actions: Vec<Value> = serde_json::from_str(TOOLS).expect("the built-in action list is valid");
-    let shape = |name: &str, fields: Value, required: &Value| {
-        let mut all = json!({ "do": { "const": name } });
-        all.as_object_mut().unwrap().extend(fields.as_object().cloned().unwrap_or_default());
-        let required: Vec<Value> = std::iter::once(json!("do")).chain(required.as_array().cloned().unwrap_or_default()).collect();
-        json!({ "type": "object", "properties": all, "required": required, "additionalProperties": false })
-    };
+    let quoted = |t: &str| json!(t).to_string();
     let mut shapes = vec![];
     if may_talk {
-        shapes.push(shape("talk", json!({ "say": { "type": "string" } }), &json!(["say"])));
+        shapes.push(format!("{} text \"}}\"", quoted("{\"do\":\"talk\",\"say\":")));
     }
-    shapes.extend(actions.iter().map(|a| {
-        let p = &a["parameters"];
-        shape(a["name"].as_str().unwrap_or(""), p["properties"].clone(), &p["required"])
-    }));
-    json!({ "anyOf": shapes })
+    for a in &actions {
+        let (fields, required) = (&a["parameters"]["properties"], a["parameters"]["required"].as_array().cloned().unwrap_or_default());
+        let mut shape = quoted(&format!("{{\"do\":{}", a["name"]));
+        for (name, field) in fields.as_object().into_iter().flatten() {
+            let value = match (field["enum"].as_array(), field["type"].as_str()) {
+                (Some(all), _) => format!("({})", all.iter().map(|v| quoted(&v.to_string())).collect::<Vec<_>>().join(" | ")),
+                (None, Some("integer")) => "number".to_string(),
+                _ => "text".to_string(),
+            };
+            let one = format!("{} {value}", quoted(&format!(",{}:", json!(name))));
+            shape += &if required.contains(&json!(name)) { format!(" {one}") } else { format!(" ({one})?") };
+        }
+        shapes.push(format!("{shape} \"}}\""));
+    }
+    format!("root ::= {}\nnumber ::= [0-9]{{1,9}}\ntext ::= \"\\\"\" letter* \"\\\"\"\nletter ::= [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" ([\"\\\\bfnrt/] | \"u\" [0-9a-fA-F]{{4}})\n", shapes.join(" | "))
 }
 
 /// The instructions for the model, with one line for each action.
@@ -382,7 +461,7 @@ pub fn rules() -> String {
             format!("- {}({}): {}", a["name"].as_str().unwrap_or(""), fields.join(", "), a["description"].as_str().unwrap_or(""))
         })
         .collect();
-    include_str!("ai_rules.txt").replace("{actions}", &lines.join("\n"))
+    include_str!("ai_rules.txt").replace("{creator}", crate::tools::CREATOR.trim()).replace("{actions}", &lines.join("\n"))
 }
 
 /// The words of a "talk" answer that is still being written, with JSON escapes undone.
@@ -578,7 +657,11 @@ mod tests {
         }
         assert_eq!(last, "He said \"hi\" \u{2014} ok");
         assert_eq!(saying(r#"{"do":"remember","fact":"I "say" so"#), "");
-        assert!(choices(true).to_string().starts_with(r#"{"anyOf":[{"type":"object","properties":{"do":"#));
+        let all = choices(true);
+        assert!(all.starts_with(r#"root ::= "{\"do\":\"talk\",\"say\":" text "}" | "#) && !choices(false).contains("talk"));
+        // A field that isn't needed may be left out, and a choice has only its own values.
+        assert!(all.contains(r#""{\"do\":\"add_task\"" ",\"task\":" text (",\"time\":" text)? "}""#), "{all}");
+        assert!(all.contains(r#"(",\"site\":" ("\"google\"" | "\"youtube\"""#), "{all}");
     }
 
     #[test]

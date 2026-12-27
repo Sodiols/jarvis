@@ -4,11 +4,15 @@ members = ["core"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+authors = ["Sodiol Sayem"]
+homepage = "https://sodiol-sayem.vercel.app"
 
 [package]
 name = "jarvis"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
+homepage.workspace = true
 description = "JARVIS personal intelligence for Windows"
 
 [build-dependencies]

@@ -1,5 +1,7 @@
 # JARVIS
 
+Created by [Sodiol Sayem](https://sodiol-sayem.vercel.app), a full-stack developer from Sylhet, Bangladesh.
+
 A personal assistant for Windows 11. You can talk to it or type. By default everything runs on this computer: a small AI model understands free speech and nothing is sent online. With your own Google key it can also hold a natural live conversation through Google.
 
 JARVIS lives over your desktop as a small **companion**. It shows what it is doing and writes longer answers above itself. It appears when JARVIS starts and stays until you hide it; under Screen in the settings it can also appear only when needed. Drag it where you like. Under Look you can choose one of five characters, and make him small or let him follow your mouse.

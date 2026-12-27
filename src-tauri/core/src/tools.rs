@@ -65,6 +65,19 @@ pub struct Tool {
 
 pub static TOOLS: &[Tool] = &[
     Tool {
+        name: "about.creator",
+        description: "Say who made JARVIS, and tell about Sodiol Sayem",
+        example: "who made you?",
+        input: "Nothing",
+        output: "What his public portfolio says",
+        risk: Risk::ReadOnly,
+        side_effects: "None",
+        timeout_seconds: 10,
+        cancellation: "Immediate",
+        verification: "Written into JARVIS",
+        rollback: "Not needed",
+    },
+    Tool {
         name: "chat",
         description: "Talk with you, using Google when it is on and the AI on this computer otherwise",
         example: "what should I work on today?",
@@ -1091,6 +1104,7 @@ fn run(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             Ok(Output::new(format!("{}. Using the most memory: {}.", parts.join(", "), heavy.join(", ")), json!(s)))
         }
         "chat" => chat(cx),
+        "about.creator" => Ok(about_creator(args["of"].as_str().unwrap_or("me"))),
         "app.open" => {
             let app = app(text(args, "app")?, cx)?;
             let open = desktop::windows_of(&app);
@@ -1610,6 +1624,7 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<Pr
         "input.select" => seen("The program reports those words as selected."),
         "input.set" => adjust::proof(out),
         "video.find" => page_shown(tool, out, cx),
+        "about.creator" => seen("Written into me by Sodiol, from his public portfolio."),
         "answer.show" => seen("Written by Google Gemini. It can be wrong."),
         "panel" => seen("Passed to JARVIS's own panel."),
         "knowledge.ask" => seen(match out.data["count"].as_u64().unwrap_or(0) {
@@ -1762,6 +1777,21 @@ fn background(cx: &Context) -> String {
     all.trim().to_string()
 }
 
+/// Who made him, and everything anybody may know about that person. `of` is "me", "him", or a company that didn't do it.
+fn about_creator(of: &str) -> Output {
+    let me = "I was made by Sodiol Sayem, my creator and developer. He is a full-stack developer from Sylhet, Bangladesh.";
+    let opening = match of {
+        "him" => "Sodiol Sayem is a full-stack developer from Sylhet, Bangladesh, and the one who made me.".to_string(),
+        "me" => me.to_string(),
+        company => format!("No, {company} didn't make me. {me}"),
+    };
+    let facts: String = CREATOR.lines().filter(|l| l.starts_with("- ") && !l.starts_with("- JARVIS:")).map(|l| match l[2..].split_once(": ") {
+        Some((name, text)) if name.len() < 30 => format!("- **{name}:** {text}\n"),
+        _ => format!("{l}\n"),
+    }).collect();
+    Output::new(format!("{opening}\n\n{facts}\nMore about him: [his portfolio](https://sodiol-sayem.vercel.app)"), json!({ "by": "jarvis" }))
+}
+
 /// Answers with Google when it is on, and with the AI on this computer when it isn't or can't.
 fn chat(cx: &Context) -> Result<Output, Fail> {
     let mut why = String::new();
@@ -1794,8 +1824,11 @@ fn chat(cx: &Context) -> Result<Output, Fail> {
 }
 
 /// Puts the owner's details into a set of rules.
+/// Who made JARVIS, and what anybody may know about him. The same for every AI he thinks with.
+pub const CREATOR: &str = include_str!("creator.txt");
+
 pub fn fill(rules: &str, config: &Config) -> String {
-    rules.replace("{drawings}", include_str!("drawing_rules.txt")).replace("{name}", config.owner_name.trim()).replace("{about}", &config.about()).replace("{now}", &config.now().strftime("%A %-d %B %Y, %-I:%M %p").to_string())
+    rules.replace("{creator}", CREATOR.trim()).replace("{drawings}", include_str!("drawing_rules.txt")).replace("{name}", config.owner_name.trim()).replace("{about}", &config.about()).replace("{now}", &config.now().strftime("%A %-d %B %Y, %-I:%M %p").to_string())
 }
 
 /// The actions for typed requests: the same as for the voice, except the two that only make sense while talking.

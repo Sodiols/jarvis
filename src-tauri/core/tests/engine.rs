@@ -324,7 +324,8 @@ fn projects_are_read_and_handed_over_without_touching_them() {
 #[test]
 #[ignore = "loads the 3 GB model"]
 fn talks_and_picks_the_right_action() {
-    exam("known", &[
+    let only = std::env::var("JARVIS_EXAM").unwrap_or_default();
+    if only != "new" { exam("known", &[
         ("hello there", "chat"), ("which camera do I use?", "chat"), ("what's on my plate today?", "chat"),
         ("why is the sky blue?", "chat"), ("I had a rough day", "chat"), ("what day is it", "chat"),
         ("should I learn rust or go?", "chat"), ("what can you do for me?", "chat"),
@@ -340,7 +341,7 @@ fn talks_and_picks_the_right_action() {
         ("who is the prime minister of Japan right now?", "web.research"), ("play a react tutorial for me on youtube", "web.play"),
         ("I don't understand this message on my screen", "screen.explain"), ("I can't see the export button, help me", "screen.point"),
         ("make a video of what I'm doing on the display", "record.start"), ("explain what recursion is", "chat"),
-    ], 25);
+    ], 25); }
     // Written once and never used to improve anything, so that it shows how he does with what is new to him.
     exam("new", &[
         ("ugh, what a Monday", "chat"), ("is a hot dog a sandwich?", "chat"), ("explain inflation like I'm ten", "chat"), ("do you ever get tired?", "chat"),
@@ -368,11 +369,13 @@ fn exam(name: &str, cases: &[(&str, &str)], least: u32) {
         let id = rig.engine.submit(text).unwrap().id;
         let task = loop {
             let t = rig.engine.tasks().unwrap().into_iter().find(|t| t.id == id).unwrap();
-            if t.status.finished() || t.status == Status::AwaitingApproval {
+            // That it was chosen is enough. The owner's own screen is nobody's test.
+            if t.status.finished() || t.status == Status::AwaitingApproval || t.tool.as_deref().is_some_and(|t| t.starts_with("screen.")) {
+                let _ = rig.engine.cancel(id);
                 break t;
             }
             assert!(began.elapsed() < Duration::from_secs(60), "{text}: stuck");
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(5));
         };
         let _ = rig.engine.decide(id, false);
         let got = task.tool.clone().unwrap_or_default();
@@ -385,6 +388,50 @@ fn exam(name: &str, cases: &[(&str, &str)], least: u32) {
     }
     println!("{name}: {right}/{} right, {lies} false claims", cases.len());
     assert!(right >= least && lies == 0);
+}
+
+/// How long the first spoken request takes without Google, from letting go of the button: the AI wakes while the owner
+/// speaks, as in the app. Add `-- --ignored answers_quickly --nocapture`.
+#[test]
+#[ignore = "loads the 3 GB model"]
+fn answers_quickly_without_google() {
+    let rig = Rig::new();
+    rig.configure(|c| c.ai_enabled = true);
+    let file = rig.dir.join("said.wav");
+    let script = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+        $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono'); \
+        $s.SetOutputToWaveFile($env:OUT, $f); $s.Speak('I have to pick up the cake from the bakery tomorrow at four.'); $s.Dispose()";
+    assert!(std::process::Command::new("powershell").args(["-NoProfile", "-Command", script]).env("OUT", &file).status().unwrap().success());
+    let sound = fs::read(&file).unwrap();
+    let spoken = Duration::from_millis((sound.len() as u64 - 44) / 32);
+    for round in ["first ever or known", "awake"] {
+        rig.engine.warm();
+        std::thread::sleep(spoken);
+        let began = Instant::now();
+        let words = rig.engine.hear(sound.clone()).unwrap();
+        let heard = began.elapsed();
+        let t = rig.ask(&words);
+        println!("{round}: spoken for {spoken:?}, heard after {heard:?}, done after {:?}: {:?} {}", began.elapsed(), t.tool, t.result.or(t.error).unwrap_or_default());
+        assert_eq!(t.tool.as_deref(), Some("todo.add"));
+    }
+}
+
+/// Add `-- --ignored tells_who_made_him --nocapture`.
+#[test]
+#[ignore = "loads the 3 GB model"]
+fn the_offline_ai_tells_who_made_him() {
+    let rig = Rig::new();
+    rig.configure(|c| c.ai_enabled = true);
+    let mut right = 0;
+    // What the AI itself says about who made him, in words no fixed phrase covers.
+    for (text, any) in [("so which company is behind you?", &["Sodiol"][..]), ("what has the person who made you built before?", &["Husnalogy", "TARA", "PriChat", "Epic Elites"]), ("where does your developer live?", &["Sylhet", "Bangladesh"]), ("how can I contact the guy who programmed you?", &["portfolio", "vercel", "GitHub", "LinkedIn", "contact form"]), ("how old is your creator?", &["don't know", "not know", "portfolio", "don't have", "not have"])] {
+        let t = rig.ask(text);
+        let said = t.result.or(t.error).unwrap_or_default();
+        let good = any.iter().any(|w| said.contains(w)) && !["made by google", "created by google", "trained by google", "developed by google"].iter().any(|w| said.to_lowercase().contains(w));
+        right += u32::from(good);
+        println!("{} {text} => {:?} {said}", if good { "ok " } else { "BAD" }, t.tool);
+    }
+    assert!(right >= 4, "{right} of 5");
 }
 
 /// Needs the speech files: add `-- --ignored hears` to the core tests.

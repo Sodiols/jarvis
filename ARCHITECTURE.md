@@ -142,5 +142,7 @@ A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL`
 77. **Interruption in two steps.** The first tenth of a second of a voice lowers his, three out of five end it. A cough only makes him quieter for a moment.
 78. **A checked answer comes out at `generationComplete`, not at `turnComplete`.** Google calls a turn complete only after the time it takes to play the answer, so waiting for that would have meant silence for as long as the sentence lasts.
 79. **`runs.log` says when he started and why he ended**, because the installed JARVIS was once gone and nothing could tell why.
+80. **The offline AI reads its rules once.** The state after reading them is kept in the AI folder (`state\rules-*.bin`, 28 MB, nothing of the owner in it) and loaded in a twentieth of a second. It is made again when the rules or the model change, in the background after a start. It answers by a grammar without blanks, because each piece it writes costs a tenth of a second.
+81. **Who made him is written once, in `creator.txt`,** and given to every AI. "Who made you" and questions about Sodiol Sayem are answered from it without any AI. The models by Google and OpenAI are named as tools, because that is true and their licences ask for it.
 
 Not built, because nothing uses them yet: resuming a list of fixed steps after a restart.
