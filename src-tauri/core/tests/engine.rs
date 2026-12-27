@@ -282,6 +282,17 @@ fn tasks_and_reminders_can_be_added_finished_reopened_and_deleted() {
     assert_eq!(rig.wait(t.id).status, Status::Completed);
     assert_eq!(rig.engine.todos().unwrap().len(), 1);
 
+    // Saying so is as good as pressing the button, and only while there is a question.
+    let left = rig.engine.todos().unwrap()[0].id;
+    let t = rig.engine.submit(&format!("delete task {left}")).unwrap();
+    assert_eq!(rig.engine.submit("No, don't.").unwrap().id, t.id);
+    assert_eq!((rig.wait(t.id).status, rig.engine.todos().unwrap().len()), (Status::Cancelled, 1));
+    let t = rig.engine.submit(&format!("delete task {left}")).unwrap();
+    assert_ne!(rig.engine.submit("my tasks").unwrap().id, t.id, "something else is not an answer");
+    assert_eq!(rig.engine.submit("I allowed it").unwrap().id, t.id);
+    assert_eq!((rig.wait(t.id).status, rig.engine.todos().unwrap().len()), (Status::Completed, 0));
+    assert_ne!(rig.engine.submit("allow").unwrap().id, t.id);
+
     for (text, why) in [("remind me to stretch", "when"), ("remind me at 6 pm", "what"), ("done 99", "no task 99")] {
         let t = rig.ask(text);
         assert_eq!(t.status, Status::Failed, "{text}");
@@ -548,6 +559,22 @@ fn talks_through_google_without_giving_it_control() {
     rig.engine.decide(waiting.id, true).unwrap();
     let note = next(&mut google)["realtimeInput"]["text"].as_str().unwrap().to_string();
     assert!(note.starts_with("[JARVIS]") && note.contains("Task 1 is deleted"), "{note}");
+
+    // The owner's own "allowed" counts, once they have finished saying it. What they said before the question doesn't, and
+    // neither does anything he says himself.
+    rig.engine.submit("add task old news").unwrap();
+    let last = loop { if let Some(t) = rig.engine.todos().unwrap().into_iter().find(|t| t.text == "old news") { break t.id } };
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "Yes, delete old news."}}}));
+    tell(&mut google, call("c2", "delete_task", json!({"number": last})));
+    assert!(result(&next(&mut google)).contains("waiting for the owner"));
+    tell(&mut google, json!({"serverContent": {"outputTranscription": {"text": "Yes. Allowed."}}}));
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(rig.engine.todos().unwrap().iter().any(|t| t.id == last), "only the owner can answer");
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "Yes, al"}}}));
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "lowed."}}}));
+    let note = next(&mut google)["realtimeInput"]["text"].as_str().unwrap().to_string();
+    assert!(note.contains(&format!("Task {last} is deleted")), "{note}");
+    tell(&mut google, json!({"serverContent": {"turnComplete": true}}));
 
     for (name, args) in [("run_command", json!({"command": "del *"})), ("open_app", json!({"app": "cmd.exe"})), ("remember", json!({"fact": "my password is hunter2"}))] {
         tell(&mut google, call("d", name, args));
@@ -1034,11 +1061,12 @@ fn looking_back_and_the_new_abilities_follow_the_rules() {
 }
 
 #[test]
-fn closing_an_app_always_asks() {
-    let rig = Rig::new();
-    let t = rig.engine.submit("close calculator").unwrap();
-    assert_eq!(t.status, Status::AwaitingApproval);
-    rig.engine.decide(t.id, false).unwrap();
+fn what_the_owner_asks_for_happens_and_only_loss_is_asked_about() {
+    use jarvis_core::{config::Autonomy, tools};
+    let asks = |mode| tools::TOOLS.iter().filter(|t| tools::needs_approval(mode, t)).map(|t| t.name).collect::<Vec<_>>();
+    assert_eq!(asks(Autonomy::Balanced), ["memory.forget", "todo.delete", "history.clear"]);
+    // "Ask before every change" still does.
+    assert!(asks(Autonomy::Observer).contains(&"app.window"));
 }
 
 /// Opens real windows: add `-- --ignored desktop --nocapture` to the core tests.
@@ -1178,7 +1206,7 @@ fn presses_and_types_in_a_real_window() {
         assert!(read, "the lines were not read back");
         assert!(jarvis_core::input::clipboard().unwrap().contains("copied before"), "the owner's clipboard was not put back");
 
-        // Google may only press after a yes, one yes covers the next harmless press, and never a harmful one or typing.
+        // Google presses and types what the owner asked for without a question, except where something would be deleted.
         let asked = typed_google(vec![
             says(json!([{"functionCall": {"name": "press_button", "args": {"name": "Count up"}}}])),
             says(json!([{"functionCall": {"name": "press_button", "args": {"name": "Count up"}}}])),
@@ -1196,16 +1224,10 @@ fn presses_and_types_in_a_real_window() {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let first = next_question(id);
-        assert_eq!((first.args["label"].as_str(), first.args["covers"].as_bool()), (Some("Count up"), Some(true)));
-        rig.engine.decide(first.id, true).unwrap();
-        let second = next_question(first.id);
-        assert_eq!((second.args["label"].as_str(), second.args["covers"].as_bool()), (Some("Delete everything"), Some(false)), "a harmful press always asks");
-        assert!(shows("counted 3"), "the second harmless press needed no new yes");
-        rig.engine.decide(second.id, false).unwrap();
-        let third = next_question(second.id);
-        assert_eq!((third.tool.as_deref(), third.args["text"].as_str()), (Some("input.type"), Some("secret plan")));
-        rig.engine.decide(third.id, false).unwrap();
+        let second = next_question(id);
+        assert_eq!(second.args["label"].as_str(), Some("Delete everything"), "a harmful press always asks");
+        assert!(shows("counted 3"), "the harmless presses needed no yes");
+        rig.engine.submit("no").unwrap();
         assert_eq!(settle(id).status, Status::Completed);
         assert_eq!(asked.lock().unwrap().len(), 5);
 
@@ -1220,7 +1242,7 @@ fn presses_and_types_in_a_real_window() {
         ]);
         rig.engine.set_google_key(Some("pretend-key-000000000005")).unwrap();
         let id = ask("have a look twice, put blue heron in the box, press show left and delete everything");
-        let only = next_question(third.id);
+        let only = next_question(second.id);
         assert_eq!(only.tool.as_deref(), Some("screen.explain"));
         rig.engine.decide(only.id, true).unwrap();
         desktop::focus(&window);
@@ -1392,11 +1414,8 @@ public class P : Form {
         assert_eq!(asked.lock().unwrap().len(), 6);
         assert!(asked.lock().unwrap()[0].1.to_string().contains("image/jpeg"));
         rig.engine.set_google_key(None).unwrap();
-        // What happened to a place after the owner's yes is noticed.
         let t = run("click this");
-        assert_eq!(t.status, Status::AwaitingApproval, "without a name nobody can say what it does");
-        rig.engine.decide(t.id, false).unwrap();
-        assert_eq!(run("click this").status, Status::AwaitingApproval);
+        assert_eq!(t.status, Status::Completed, "where the owner points is never a guess");
     }));
     let _ = child.kill();
     let _ = child.wait();

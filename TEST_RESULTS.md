@@ -38,6 +38,15 @@ With pretend Google and a film of real hands as the camera. Parts 1 to 7 on the 
 
 What these runs found and what was fixed: the list card never went away by itself, and a clipboard that another program held for a moment was taken for empty, which could lose what the owner had copied.
 
+## After the new look and the new permission rule, 2026-12-27 in the afternoon
+
+| What | Result |
+|---|---|
+| Core, 39 library and 28 integration tests | Passed, with "allowed" typed and spoken, and nothing answered by JARVIS himself |
+| `tests/v7.e2e.mjs`, parts 1 to 3, 5 to 7, 9 and 10, on a desktop nobody sees | Passed |
+| Started the way Windows starts it | Only the companion opens |
+| `npm run test:app`, `presses_and_types`, `the_mouse`, part 4 | **Not run again.** They were changed to fit the new window and the new rule, and need the real screen |
+
 ## Memory and processor
 
 The whole process tree. The working set counts shared memory more than once.

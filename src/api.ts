@@ -32,6 +32,7 @@ export interface Config {
   job_steps: number;
   job_minutes: number;
   set_up: boolean;
+  automatic_startup_enabled: boolean;
   recording_frames: number;
   record_microphone: boolean;
   record_sound: boolean;

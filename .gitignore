@@ -9,3 +9,4 @@ src-tauri/gen/
 public/hands/*.js
 public/hands/*.wasm
 tests/gallery/local/
+.taste-skill/

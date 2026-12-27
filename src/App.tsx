@@ -3,12 +3,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Boot, type Config, type Memory, type Recording, type Todo, type Tool } from "./api.ts";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Core } from "./Core.tsx";
-import { Hud, Icon } from "./Hud.tsx";
+import { Home } from "./Home.tsx";
+import { Icon } from "./Icon.tsx";
 import { HandsPage } from "./HandsPage.tsx";
 import { KnowledgePage } from "./KnowledgePage.tsx";
 import { applyLook } from "./power.ts";
-import { SECTIONS, Settings, keysText, type Section } from "./Settings.tsx";
-import { Approval, base, button, type Attempt } from "./Approval.tsx";
+import { SETTINGS, Settings, YOURS, keysText, type Section } from "./Settings.tsx";
+import { Approval, button, primary, type Attempt } from "./Approval.tsx";
 import { Markdown, Sources, type Source } from "./Markdown.tsx";
 import { AFTERGLOW_MS, coreState, isActive, isWritten, mergeTask, settledTodo, type Status, type Task } from "./state.ts";
 import { SILENT, type VoiceState } from "./voice.ts";
@@ -16,16 +17,12 @@ import { SILENT, type VoiceState } from "./voice.ts";
 /** The voice lives in the companion, so stopping it means asking there. */
 const hush = () => void emit("hush");
 
-const primary = `${base} border-accent text-accent hover:bg-surface`;
-const field = "w-full rounded bg-surface border border-line px-3 py-2 selectable placeholder:text-muted";
-
 export function App() {
   const [boot, setBoot] = useState<Boot>();
   const [fatal, setFatal] = useState<string>();
   const [config, setConfig] = useState<Config>();
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [view, setView] = useState<Section>("Start");
-  const [dashboard, setDashboard] = useState(false);
+  const [view, setView] = useState<Section | "Home">("Home");
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -77,7 +74,7 @@ export function App() {
   useEffect(() => { if (config) applyLook(config); }, [config]);
   // The first time, the first steps come before anything else.
   const fresh = config?.set_up === false && !tasks.length;
-  useEffect(() => { if (fresh) setDashboard(true); }, [fresh]);
+  useEffect(() => { if (fresh) setView("Start"); }, [fresh]);
 
   // One timer per finished task, to let the core settle back to Ready.
   const lastDone = Math.max(0, ...tasks.map((t) => t.completed_at ?? 0));
@@ -137,10 +134,10 @@ export function App() {
     : google ? (pressed ? "Just speak. Press to end." : `Press once and just talk. Or press ${keysText(config.key_talk)}.`)
     : `Hold, speak, let go. Or hold ${keysText(config.key_talk)}.`;
   const stop = () => void attempt(() => api.setPaused(!paused));
-  const talkButton = (small: boolean) => (
+  const talkButton = (
     <button
       type="button"
-      className={small ? "talk talk-small" : "talk"}
+      className="talk"
       aria-label={talkLabel}
       aria-pressed={pressed}
       title={hint}
@@ -155,115 +152,124 @@ export function App() {
       <Icon name="Talk" />
     </button>
   );
-  const notices = (
+  const composer = (
     <>
-      {due.map((t) => (
-        <div key={t.id} role="alert" className="flex items-center justify-between gap-4 rounded border border-accent p-3" data-testid="due">
-          <p className="min-w-0 break-words"><span className="text-muted">Reminder:</span> {t.text}</p>
-          <div className="flex shrink-0 gap-2">
-            <button className={button} onClick={() => setDue((list) => list.filter((x) => x.id !== t.id))}>Dismiss</button>
-            <button className={primary} disabled={paused} onClick={() => void send(`done ${t.id}`).then((ok) => { if (ok) setDue((list) => list.filter((x) => x.id !== t.id)); })}>Done</button>
+      <div className="notices">
+        {due.map((t) => (
+          <div key={t.id} role="alert" className="flex items-center justify-between gap-4 px-4 py-3" data-testid="due">
+            <p className="min-w-0 break-words"><span className="text-muted">Reminder:</span> {t.text}</p>
+            <div className="flex shrink-0 gap-2">
+              <button className={button} onClick={() => setDue((list) => list.filter((x) => x.id !== t.id))}>Dismiss</button>
+              <button className={primary} disabled={paused} onClick={() => void send(`done ${t.id}`).then((ok) => { if (ok) setDue((list) => list.filter((x) => x.id !== t.id)); })}>Done</button>
+            </div>
           </div>
-        </div>
-      ))}
-      {waiting.map((t) => <Approval key={t.id} task={t} tools={boot.tools} attempt={attempt} />)}
-      {active.map((t) => (
-        <div key={t.id} className="flex items-center justify-between gap-4" data-testid="active">
-          <p className="truncate"><span className="text-muted">Working on</span> {t.request} {t.progress && <span className="font-mono text-xs text-muted">{t.progress}</span>}</p>
-          <button className={button} onClick={() => void attempt(() => api.cancel(t.id))}>Cancel</button>
-        </div>
-      ))}
-      {problem && (
-        <div role="alert" className="flex items-start justify-between gap-4 text-warn">
-          <p className="selectable">{problem}</p>
-          <button className="shrink-0 underline" onClick={() => setProblem(null)}>Dismiss</button>
-        </div>
-      )}
+        ))}
+        {waiting.map((t) => <Approval key={t.id} task={t} tools={boot.tools} attempt={attempt} />)}
+        {active.map((t) => (
+          <div key={t.id} className="flex items-center justify-between gap-4 py-2 pr-2 pl-4" data-testid="active">
+            <p className="num truncate">{t.request} {t.progress && <span className="text-muted">{t.progress}</span>}</p>
+            <button className={button} onClick={() => void attempt(() => api.cancel(t.id))}>Cancel</button>
+          </div>
+        ))}
+        {problem && (
+          <div role="alert" className="flex items-start justify-between gap-4 px-4 py-3 text-warn">
+            <p className="selectable">{problem}</p>
+            <button className="link shrink-0" onClick={() => setProblem(null)}>Dismiss</button>
+          </div>
+        )}
+      </div>
+      <div className="composer">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const request = text;
+            if (!request.trim() || sending) return;
+            void send(request).then((ok) => { if (ok) { setText((typed) => (typed === request ? "" : typed)); if (!["Home", "Memory", "Day"].includes(view)) setView("History"); } });
+          }}
+        >
+          <input
+            ref={input}
+            autoFocus
+            aria-label="Ask JARVIS"
+            value={text}
+            maxLength={2000}
+            disabled={paused}
+            onChange={(e) => { hush(); setText(e.target.value); }}
+            placeholder={paused ? "Paused. Resume to continue." : `What do you need, ${config.owner_name}?`}
+          />
+          {text.trim() && <button className={primary} disabled={paused || sending}>Send</button>}
+        </form>
+        {talkButton}
+      </div>
     </>
   );
-  const form = (
-    <form
-      className="flex gap-3"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const request = text;
-        if (!request.trim() || sending) return;
-        void send(request).then((ok) => { if (ok) { setText((typed) => (typed === request ? "" : typed)); if (view !== "Memory" && view !== "Day") setView("History"); } });
-      }}
-    >
-      <input
-        ref={input}
-        autoFocus
-        aria-label="Ask JARVIS"
-        className={field}
-        value={text}
-        maxLength={2000}
-        disabled={paused}
-        onChange={(e) => { hush(); setText(e.target.value); }}
-        placeholder={paused ? "Paused. Resume to continue." : `What do you need, ${config.owner_name}?`}
-      />
-      <button className={primary} disabled={paused || sending || !text.trim()}>Send</button>
-    </form>
-  );
 
-  if (!dashboard) {
-    return (
-      <Hud
-        state={state} level={level} mic={mic} config={config} tasks={tasks} due={due} captions={captions} hint={hint} google={google}
-        talk={talkButton} notices={notices} form={form} onStop={stop} onHide={() => void getCurrentWindow().close()}
-        onDashboard={(v) => { if (v) setView(v); setDashboard(true); }} googleHint={!hasKey}
-      />
-    );
-  }
   const save = (change: Partial<Config>) => attempt(async () => { const next = await api.changeConfig(change); setConfig(next); void emit("config", next); });
   const setKey = (key: string | null) => attempt(async () => { const next = await api.setGoogleKey(key); setConfig(next); setHasKey(key !== null); void emit("config", next); void emit("key", key !== null); });
   const page = getCurrentWindow();
+  const inSettings = (SETTINGS as readonly string[]).includes(view);
+  const place = (v: Section | "Home", sub = false) => (
+    <button key={v} className={sub ? "sub" : ""} aria-current={v === view ? "page" : undefined} onClick={() => setView(v)}>{!sub && <Icon name={v} />}{v}</button>
+  );
   return (
-    <div className="grid h-full grid-rows-[auto_1fr_auto]">
-      <header className="flex h-9 items-center pl-4 text-sm" data-tauri-drag-region>
-        <button className="text-accent hover:underline" onClick={() => setDashboard(false)}>Main screen</button>
-        <p className="ml-4 text-muted" data-tauri-drag-region>JARVIS settings</p>
-        <span className="flex-1 self-stretch" data-tauri-drag-region />
-        {([["Minimise", "M5 12h14", () => page.minimize()], ["Maximise", "M6 6h12v12H6Z", () => page.toggleMaximize()], ["Hide to tray", "M6 6l12 12M18 6L6 18", () => page.close()]] as const).map(([label, path, press]) => (
-          <button key={label} aria-label={label} className="grid h-9 w-12 place-items-center text-muted hover:bg-surface hover:text-ink" onClick={() => void press()}>
-            <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d={path} /></svg>
-          </button>
-        ))}
-      </header>
-      <div className="grid min-h-0 grid-cols-[11rem_1fr]">
-        <nav aria-label="Sections" className="flex flex-col gap-1 overflow-y-auto pt-4 pl-6">
-          {SECTIONS.map((v) => (
-            <button key={v} aria-current={v === view ? "page" : undefined} onClick={() => setView(v)} className={`rounded px-3 py-1.5 text-left ${v === view ? "text-accent" : "text-muted hover:text-ink"}`}>{v}</button>
-          ))}
-        </nav>
-        {/* The key makes each section start at its own top. */}
-        <main key={view} className="min-h-0 overflow-y-auto pt-4 pr-10 pb-8 pl-6">
-          <div className="max-w-5xl">
-            <Settings
-              section={view} go={setView} boot={boot} config={config} tasks={tasks} hasKey={hasKey} setKey={setKey} save={save}
-              chooseProjects={() => void chooseProjects()} clearHistory={() => void send("clear history")} ask={(request) => void send(request)}
-              pages={{
-                Knowledge: <KnowledgePage config={config} attempt={attempt} setConfig={setConfig} />,
-                Hands: <HandsPage config={config} save={save} />,
-                Permissions: <Permissions tools={boot.tools} mode={config.autonomy_mode} />,
-                Memory: <Memories tasks={tasks} config={config} send={send} paused={paused} />,
-                Day: <Todos tasks={tasks} config={config} due={due} send={send} paused={paused} />,
-                History: <Activity tasks={tasks} config={config} tools={boot.tools} attempt={attempt} choose={chooseProjects} send={send} paused={paused} pick={(example) => { setText(example); input.current?.focus(); }} />,
-              }}
-            />
-          </div>
-        </main>
-      </div>
-      <footer className="space-y-3 border-t border-line px-6 py-3">
-        {notices}
-        <div className="flex items-center gap-3">
-          <Core state={state} level={level} />
-          <span className="flex-1" />
-          <div className="w-1/2">{form}</div>
-          {talkButton(true)}
-          <button className={paused ? primary : `${base} border-line hover:border-bad hover:text-bad`} onClick={stop}>{paused ? "Resume" : "Stop everything"}</button>
+    <div className="shell">
+      <aside className="side">
+        <div className="brand" data-tauri-drag-region>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M20.5 9.2A9 9 0 1 1 14.8 3.4" /><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none" /></svg>
+          <span data-tauri-drag-region>JARVIS</span>
         </div>
-      </footer>
+        <nav aria-label="Sections">
+          {place("Home")}
+          {YOURS.map((v) => place(v))}
+          <hr />
+          <button aria-expanded={inSettings} onClick={() => setView(inSettings ? "Home" : config.set_up ? "You" : "Start")}><Icon name="Settings" />Settings</button>
+          {inSettings && SETTINGS.map((v) => place(v, true))}
+        </nav>
+        <div className="side-foot">
+          <p data-on={mic === "listening" || mic === "live"}>{mic === "listening" || mic === "live" ? "Microphone on" : "Microphone off"}</p>
+          <p data-on={mic === "live"} data-testid="where">{mic === "live" ? "Your voice is going to Google" : google ? "Thinking with Google" : "Thinking on this PC"}</p>
+          <button className={paused ? primary : button} onClick={stop}>{paused ? "Resume" : "Stop everything"}</button>
+        </div>
+      </aside>
+      <div className="stage">
+        <header className="bar" data-tauri-drag-region>
+          {([["Minimise", "M5 12h14", () => page.minimize()], ["Maximise", "M6 6h12v12H6Z", () => page.toggleMaximize()], ["Hide to tray", "M6 6l12 12M18 6L6 18", () => page.close()]] as const).map(([label, path, press]) => (
+            <button key={label} aria-label={label} title={label} onClick={() => void press()}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d={path} /></svg>
+            </button>
+          ))}
+        </header>
+        {view === "Home" ? (
+          <Home
+            state={state} level={level} mic={mic} config={config} tasks={tasks} due={due} captions={captions} go={setView} ask={(request) => void send(request)}
+            composer={<>{composer}<p className="under">{hint}{!hasKey && <> <button className="link" onClick={() => setView("AI")}>Add a natural voice</button></>}</p></>}
+          />
+        ) : (
+          <div className="page">
+            {/* The key makes each section start at its own top. */}
+            <main key={view}>
+              <div>
+                <Settings
+                  section={view} go={setView} boot={boot} config={config} tasks={tasks} hasKey={hasKey} setKey={setKey} save={save}
+                  chooseProjects={() => void chooseProjects()} clearHistory={() => void send("clear history")} ask={(request) => void send(request)}
+                  pages={{
+                    Knowledge: <KnowledgePage config={config} attempt={attempt} setConfig={setConfig} />,
+                    Hands: <HandsPage config={config} save={save} />,
+                    Permissions: <Permissions tools={boot.tools} mode={config.autonomy_mode} />,
+                    Memory: <Memories tasks={tasks} config={config} send={send} paused={paused} />,
+                    Day: <Todos tasks={tasks} config={config} due={due} send={send} paused={paused} />,
+                    History: <Activity tasks={tasks} config={config} tools={boot.tools} attempt={attempt} choose={chooseProjects} send={send} paused={paused} pick={(example) => { setText(example); input.current?.focus(); }} />,
+                  }}
+                />
+              </div>
+            </main>
+            <footer className="flex items-center gap-4">
+              <Core state={state} level={level} />
+              <div className="min-w-0 flex-1">{composer}</div>
+            </footer>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -280,7 +286,7 @@ function Todos({ tasks, config, due, send, paused }: { tasks: Task[]; config: Co
   if (!list) return null;
   if (!list.length) return <p className="text-muted">Nothing to do. Try "remind me at 6 pm to upload" or "add task edit the intro".</p>;
   return (
-    <ul className="divide-y divide-line">
+    <ul className="sheet-list">
       {list.map((t) => (
         <li key={t.id} className="flex items-start justify-between gap-4 py-3" data-testid="todo">
           <div className="min-w-0">
@@ -303,7 +309,7 @@ const statusText: Record<Status, [string, string]> = {
   AWAITING_APPROVAL: ["Needs your answer", "text-warn"],
   RUNNING: ["Working", "text-accent"],
   VERIFYING: ["Checking", "text-accent"],
-  COMPLETED: ["Done", "text-ok"],
+  COMPLETED: ["Done", "text-muted"],
   FAILED: ["Failed", "text-bad"],
   CANCELLED: ["Cancelled", "text-muted"],
   BLOCKED: ["Can't do", "text-warn"],
@@ -349,7 +355,7 @@ function Activity({ tasks, config, tools, attempt, choose, send, paused, pick }:
         <ul>
           {tools.filter((t) => t.risk !== "destructive").map((t) => (
             <li key={t.name}>
-              <button className="w-full rounded px-3 py-2 text-left hover:bg-surface" onClick={() => pick(t.example)}>
+              <button className="w-full rounded-xl px-3 py-2 text-left hover:bg-surface" onClick={() => pick(t.example)}>
                 {t.example} <span className="block text-muted">{t.description}</span>
               </button>
             </li>
@@ -359,14 +365,14 @@ function Activity({ tasks, config, tools, attempt, choose, send, paused, pick }:
     );
   }
   return (
-    <ol className="divide-y divide-line">
+    <ol className="sheet-list">
       {tasks.map((t) => {
         const [label, color] = statusText[t.status];
         return (
           <li key={t.id} className="py-3" data-testid="task" data-status={t.status}>
             <div className="flex items-baseline justify-between gap-4">
-              <p className="selectable min-w-0 break-words text-muted">{t.request}</p>
-              <span className={`shrink-0 text-xs ${color}`}>{label}</span>
+              <p className="selectable min-w-0 font-semibold break-words">{t.request}</p>
+              <span className={`num shrink-0 text-xs ${color}`}>{label}{t.completed_at ? <span className="text-muted">, {clock(t.completed_at).replace(/:\d\d$/, "")}</span> : null}</span>
             </div>
             <Answer task={t} version={tasks[0]!.updated_at} attempt={attempt} choose={choose} send={send} paused={paused} />
             <details className="mt-1 text-xs text-muted">
@@ -434,7 +440,7 @@ function ProjectData({ data, send, paused, attempt }: { data: ProjectFacts; send
 function Recalled({ query, version, attempt }: { query: string; version: number; attempt: Attempt }) {
   const [found, setFound] = useState<Memory[]>([]);
   useEffect(() => { void attempt(async () => setFound(await api.memories(query))); }, [query, version, attempt]);
-  return <ul className="selectable mt-1 space-y-0.5">{found.slice(0, 10).map((m) => <li key={m.id}><span className="font-mono text-xs text-muted">{m.id}</span> {m.content}</li>)}</ul>;
+  return <ul className="selectable mt-1 space-y-0.5">{found.slice(0, 10).map((m) => <li key={m.id}><span className="num text-xs text-muted">{m.id}</span> {m.content}</li>)}</ul>;
 }
 
 function Memories({ tasks, config, send, paused }: { tasks: Task[]; config: Config; send: (r: string) => Promise<boolean>; paused: boolean }) {
@@ -453,10 +459,10 @@ function Memories({ tasks, config, send, paused }: { tasks: Task[]; config: Conf
   }, [query, version]);
   return (
     <>
-      <input className={field} aria-label="Search memory" placeholder="Search memory" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <input className="field" aria-label="Search memory" placeholder="Search memory" value={query} onChange={(e) => setQuery(e.target.value)} />
       {error && <p role="alert" className="mt-4 text-bad">{error}</p>}
       {list?.length === 0 && <p className="mt-4 text-muted">{query ? "Nothing matches." : 'Nothing saved yet. Start a request with "remember that".'}</p>}
-      <ul className="mt-2 divide-y divide-line">
+      <ul className={list?.length ? "sheet-list mt-4" : ""}>
         {list?.map((m) => (
           <li key={m.id} className="flex items-start justify-between gap-4 py-3" data-testid="memory">
             <div className="min-w-0">
@@ -473,11 +479,11 @@ function Memories({ tasks, config, send, paused }: { tasks: Task[]; config: Conf
 
 function Permissions({ tools, mode }: { tools: Tool[]; mode: Config["autonomy_mode"] }) {
   const rule = (t: Tool) =>
-    t.risk === "destructive" || (t.risk === "low_risk" && mode === "observer") ? "Asks you first" : t.name === "app.window" ? "Asks before closing" : "Allowed when you ask";
+    t.risk === "destructive" || (t.risk === "low_risk" && mode === "observer") ? "Asks you first" : "Allowed when you ask";
   return (
     <>
-      <p className="mb-2 max-w-xl text-muted">This is everything JARVIS can do. It can open apps from your Start menu, but has no way to run scripts, shell commands or programs from a path.</p>
-      <ul className="divide-y divide-line">
+      <p className="mb-4 max-w-3xl text-muted">This is everything JARVIS can do. In other programs he clicks, scrolls and types what you ask for, and asks only before deleting, paying, or sending something you didn't tell him to send. It can open apps from your Start menu, but has no way to run scripts, shell commands or programs from a path.</p>
+      <ul className="sheet-list">
         {tools.map((t) => (
           <li key={t.name} className="py-3">
             <div className="flex justify-between gap-4"><p>{t.description}</p><span className={`shrink-0 text-xs ${rule(t) === "Asks you first" ? "text-warn" : "text-muted"}`}>{rule(t)}</span></div>

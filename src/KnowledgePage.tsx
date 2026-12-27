@@ -20,8 +20,8 @@ export function KnowledgePage({ config, attempt, setConfig }: { config: Config; 
   const change = (next: Partial<Config>) => attempt(async () => { const c = await api.changeConfig(next); setConfig(c); void emit("config", c); });
   return (
     <div className="space-y-6">
-      <p className="text-muted">Folders you choose here are read on this PC, and never changed. Then you can ask me about what is in them, such as "what do my notes say about the launch?". I read text, Markdown, PDF, Word, PowerPoint, Excel, CSV, JSON and web pages. Lines that look like passwords are left out.</p>
-      <ul className="divide-y divide-line">
+      <p className="max-w-3xl text-muted">Folders you choose here are read on this PC, and never changed. Then you can ask me about what is in them, such as "what do my notes say about the launch?". I read text, Markdown, PDF, Word, PowerPoint, Excel, CSV, JSON and web pages. Lines that look like passwords are left out.</p>
+      <ul className={folders?.length ? "sheet-list" : ""}>
         {folders?.map((f) => (
           <li key={f.path} className="flex items-start justify-between gap-6 py-3" data-testid="known-folder">
             <div className="min-w-0">
@@ -38,8 +38,8 @@ export function KnowledgePage({ config, attempt, setConfig }: { config: Config; 
         {config.knowledge_folders.length > 0 && <button className={button} disabled={reading} onClick={() => void read()}>{reading ? "Reading" : "Read again"}</button>}
         <span role="status" className="text-sm text-muted">{said}</span>
       </div>
-      <div className="flex items-start justify-between gap-8 border-t border-line py-4">
-        <div className="max-w-md"><p>Let Google use them without asking</p><p className="mt-0.5 text-sm text-muted">While this is off, I ask you before passages of your documents go to Google. Typed questions about your notes are then answered on this PC.</p></div>
+      <div className="row">
+        <div><p>Let Google use them without asking</p><p className="mt-0.5 text-[13px] text-muted">While this is off, I ask you before passages of your documents go to Google. Typed questions about your notes are then answered on this PC.</p></div>
         <button role="switch" aria-checked={config.knowledge_to_google} aria-label="Let Google use them without asking" onClick={() => void change({ knowledge_to_google: !config.knowledge_to_google })} className={`switch ${config.knowledge_to_google ? "switch-on" : ""}`}><span /></button>
       </div>
     </div>

@@ -4,7 +4,7 @@ Goal: [PROJECT_GOAL.md](PROJECT_GOAL.md). Checklist, feature by feature: [VIDEO_
 
 ## Still to do
 
-1. Run `npm run test:app` twice more, once without `JARVIS_EXE` so that the shortcuts are pressed too. It needs a quiet desktop and speaks aloud.
+1. Since the new window and permission rule, on a quiet desktop: `presses_and_types_in_a_real_window`, `presses_and_types_in_a_web_page`, `the_mouse`, and part 4 of `tests/v7.e2e.mjs`. Then run `npm run test:app` three times, once without `JARVIS_EXE` so that the shortcuts are pressed too. It needs a quiet desktop and speaks aloud.
 2. What is unproven is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and what was run in [TEST_RESULTS.md](TEST_RESULTS.md).
 3. Look at what the hand window leaves in memory after it closes (about 85 MB).
 

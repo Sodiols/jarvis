@@ -250,7 +250,7 @@ export function Stage({ mode }: { mode: "air" | "desk" }) {
           x.stroke(); x.fillStyle = "#eafcff";
           for (const p of h.points) { x.beginPath(); x.arc(p.x * W, p.y * H, 2, 0, 7); x.fill(); }
         }
-        x.strokeStyle = h.pinching ? "#69ddf5" : "#ffffff90"; x.lineWidth = h.pinching ? 3 : 1.5; x.beginPath(); x.arc(h.hold.x * W, h.hold.y * H, h.pinching ? 9 : 14, 0, 7); x.stroke();
+        x.strokeStyle = h.pinching ? "#8adcf7" : "#ffffff90"; x.lineWidth = h.pinching ? 3 : 1.5; x.beginPath(); x.arc(h.hold.x * W, h.hold.y * H, h.pinching ? 9 : 14, 0, 7); x.stroke();
       }
     };
     const loop = () => {

@@ -6,17 +6,19 @@ JARVIS lives over your desktop as a small **companion**. It shows what it is doi
 
 | Keys | What happens |
 |---|---|
-| `Ctrl+Alt+Space` | Talk, from any program |
+| `Ctrl+Alt+F` | Talk, from any program |
 | `Ctrl+Alt+H` | Show the companion ready for typing, or hide it |
 | `Ctrl+Alt+J` | Open the command center: readings, history, memory and settings |
 | `Ctrl+Alt+End` | Stop everything at once: talking, jobs, the mouse, recording and the camera |
 | `Esc` | Stop reading aloud, close a panel, or hide the companion |
 
-The first four can be changed under Keys.
+The first four can be changed under Keys. Under Behaviour, JARVIS can start with Windows.
 
-**To talk offline:** hold the **Hold to talk** button, or hold `Ctrl+Alt+Space` from anywhere, speak, and let go. Talking again interrupts it. The first time, allow the microphone.
+He does what you ask without asking back. Before deleting, paying, or sending something you didn't tell him to send, a question appears: press Allow, or just say or type "allow".
 
-**To use Google:** add a key under Dashboard > Start, or AI. What you type is then answered by Google too, and it can search the internet and do several things in a row. To talk, press talk once and just speak; you can interrupt it. Press again to end. It also ends after 3 quiet minutes. When the free allowance runs out it goes back to the offline voice.
+**To talk offline:** hold the **Hold to talk** button, or hold `Ctrl+Alt+F` from anywhere, speak, and let go. Talking again interrupts it. The first time, allow the microphone.
+
+**To use Google:** add a key under Settings, AI. What you type is then answered by Google too, and it can search the internet and do several things in a row. To talk, press talk once and just speak; you can interrupt it. Press again to end. It also ends after 3 quiet minutes. When the free allowance runs out it goes back to the offline voice.
 
 These phrases work instantly, without the AI:
 

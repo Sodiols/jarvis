@@ -8,7 +8,7 @@
 - Everything JARVIS says or writes is in English.
 - A new ability is one entry in `TOOLS` plus an `execute` and a `verify` arm in `core/src/tools.rs`, a phrase in `intent.rs`, and a test. Nothing may run outside `Engine::submit`; speech recognition (`Engine::hear`) only returns text.
 - Pressing and typing in other programs (`core/src/input.rs`) must keep its off-limits list and go through `must_ask`.
-- Never add a tool that takes a shell command or an arbitrary program path. Destructive tools always ask, in every mode.
+- Never add a tool that takes a shell command or an arbitrary program path. Destructive tools always ask, in every mode. What the owner asks for in other programs doesn't (`must_ask`, `input::Harm`): don't add questions there.
 - Never edit a shipped entry in `MIGRATIONS`; add one.
 - Settings for things that don't exist yet are rejected by `Config::validate`. Remove a line there only when the feature works.
 - The repository is public. Notes about the owner's computer belong in `SECURITY.local.md`, which is not committed. Accounts and releases need the owner's go-ahead. The owner's Google key: never ask for it, print it, or read it from Credential Manager.

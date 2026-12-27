@@ -5,7 +5,7 @@ use crate::{
     config::{Autonomy, Config},
     desktop::{self, Apps, Match},
     google::{self, Cloud, Question, Trouble},
-    input,
+    input::{self, Harm},
     intent::{looks_secret, Intent},
     knowledge,
     marks::{Mark, Marks},
@@ -706,13 +706,12 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
 
-/// True when the owner must say yes first. Destructive actions always ask, in every mode.
-pub fn needs_approval(mode: Autonomy, tool: &Tool, args: &Value) -> bool {
+/// True when the owner must say yes first. What deletes always asks, in every mode. Closing a window doesn't: its program
+/// asks about unsaved work by itself.
+pub fn needs_approval(mode: Autonomy, tool: &Tool) -> bool {
     match tool.risk {
         // These find out what they are about to press first, and then ask by themselves. See `must_ask`.
         _ if tool.name.starts_with("input.") => false,
-        // Closing can end work in progress, so it is treated like deleting.
-        _ if tool.name == "app.window" && args["how"] == "close" => true,
         Risk::ReadOnly => false,
         Risk::LowRisk => mode == Autonomy::Observer,
         Risk::Destructive => true,
@@ -728,8 +727,6 @@ pub struct Desk {
     pub cloud: Cloud,
     /// What the numbers on the screen stand for, so "click number 2" means something.
     numbered: Mutex<Option<(isize, Vec<screen::Item>)>>,
-    /// The program in which the owner has just let an AI press something, and when.
-    trusted: Mutex<Option<(String, Instant)>>,
     /// When the owner last let Google read their documents.
     pub lent: Mutex<Option<Instant>>,
     /// When the owner last let Google see the screen.
@@ -1070,9 +1067,8 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         "input.type" => {
             let words = text(args, "text")?;
             let window = working_window(args)?;
-            // Several lines mean pressing Enter, which sends the message in many programs.
-            if must_ask(args, cx, &window, None, words.contains('\n') || (cx.for_google && !named(words, cx.request))) {
-                return Ok(ask_first("input.type", args, &window, None, false));
+            if must_ask(args, cx, "", Harm::None) {
+                return Ok(ask_first("input.type", args, &window, None));
             }
             let (field, read) = input::type_text(&window, words, args["into"].as_str(), cx.token)?;
             Ok(Output::new(format!("I typed it into {field} in {}.", screen::program_name(&window)), json!({ "read": read })))
@@ -1081,17 +1077,26 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             let name = text(args, "key")?;
             let window = working_window(args)?;
             if name == "paste" && args["approved"] != true {
-                // The owner sees what would be pasted, because it may not be what they last copied on purpose.
                 let words = input::clipboard().ok_or_else(|| Fail::Error("There is no text to paste.".into(), "Copy something first.".into()))?;
                 if looks_secret(&words) {
                     return Err(Fail::Error("What you copied looks like a password or key, so I won't paste it.".into(), "Paste it yourself.".into()));
                 }
-                let mut args = args.clone();
-                args["words"] = json!(words.chars().take(300).collect::<String>());
-                return Ok(ask_first("input.key", &args, &window, None, false));
+                // What was copied is the owner's own. When pasting was an AI's idea, they see what it is first.
+                if must_ask(args, cx, "paste", Harm::Theirs) {
+                    let mut args = args.clone();
+                    args["words"] = json!(words.chars().take(300).collect::<String>());
+                    return Ok(ask_first("input.key", &args, &window, None));
+                }
             }
-            if must_ask(args, cx, &window, None, cx.for_google && !named(name, cx.request) && ["enter", "space", "backspace", "save", "close tab"].contains(&name)) {
-                return Ok(ask_first("input.key", args, &window, None, false));
+            let controls = if name == "enter" && cx.for_google { screen::controls(&window).unwrap_or_default() } else { vec![] };
+            let (label, harm) = match (name, input::enter_presses(&controls)) {
+                // Saving changes a file.
+                ("save", _) => ("save", Harm::Theirs),
+                (_, Some(button)) if !named("enter", cx.request) => (button.name.as_str(), input::harm(&button.name, &[])),
+                _ => (name, Harm::None),
+            };
+            if must_ask(args, cx, label, harm) {
+                return Ok(ask_first("input.key", args, &window, None));
             }
             input::press_key(&window, name, cx.token)?;
             Ok(Output::new(format!("Pressed {name} in {}.", screen::program_name(&window)), json!({ "handle": window.handle })))
@@ -1167,7 +1172,6 @@ pub fn execute(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         }
         "stop" => {
             cx.desk.marks.clear();
-            *cx.desk.trusted.lock().unwrap_or_else(|e| e.into_inner()) = None;
             *cx.desk.shown.lock().unwrap_or_else(|e| e.into_inner()) = None;
             *cx.desk.lent.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let saved = cx.desk.recorder.stop();
@@ -1555,7 +1559,7 @@ fn chat(cx: &Context) -> Result<Output, Fail> {
     }
     let reply = cx.brain.ask(conversation(cx)?, cx.token, &|text| (cx.progress)(text.to_string()))?;
     let plan = reply.action.map(|(name, args)| ai::plan(&name, &args, cx.request, &cx.config.now())).transpose()?;
-    Ok(Output { text: reply.text, data: json!({ "by": "local", "note": why }), plan: plan.map(|p| (settle(p, cx.desk, &cx.config), reply.unsure)) })
+    Ok(Output { text: reply.text, data: json!({ "by": "local", "note": why }), plan: plan.map(|p| (settle(p, cx.desk, &cx.config), false)) })
 }
 
 /// Puts the owner's details into a set of rules.
@@ -1777,38 +1781,28 @@ fn named(what: &str, request: &str) -> bool {
     what.trim().len() > 1 && flat(request).contains(&what)
 }
 
-/// Whether the owner has to say yes before this. `weighty` is for what could do harm; the rest depends on who asked.
-pub(crate) fn must_ask(args: &Value, cx: &Context, window: &desktop::Window, label: Option<&str>, weighty: bool) -> bool {
-    /// How long one yes covers an AI's other harmless presses in the same program.
-    const TRUST: Duration = Duration::from_secs(10 * 60);
+/// Whether the owner has to say yes before this. What they asked for just happens. A question comes only before something
+/// is deleted or paid, and before an AI speaks or decides for them without having been told to.
+pub(crate) fn must_ask(args: &Value, cx: &Context, label: &str, harm: Harm) -> bool {
     // Only `ask_first` writes this, and the engine only starts such a task after a yes.
     if args["approved"] == true {
-        if cx.for_google && !weighty && label.is_some() {
-            *cx.desk.trusted.lock().unwrap_or_else(|e| e.into_inner()) = Some((window.program.clone(), Instant::now()));
-        }
         return false;
     }
-    if weighty || cx.config.autonomy_mode == Autonomy::Observer {
-        return true;
+    match harm {
+        _ if cx.config.autonomy_mode == Autonomy::Observer => true,
+        Harm::None => false,
+        Harm::Theirs => !input::told(label, cx.request),
+        Harm::Lasting => true,
     }
-    let words = label.or(args["text"].as_str()).or(args["key"].as_str());
-    if words.is_some_and(|w| named(w, cx.request)) {
-        return false;
-    }
-    let trusted = cx.desk.trusted.lock().unwrap_or_else(|e| e.into_inner());
-    // What an AI wants to press may have been put into its head by a page it read.
-    cx.for_google && !trusted.as_ref().is_some_and(|(program, at)| *program == window.program && at.elapsed() < TRUST)
 }
 
-/// Turns an action into a question that names exactly what would happen and where. `covers` tells the owner that this yes
-/// also counts for an AI's next harmless presses there.
-pub(crate) fn ask_first(tool: &'static str, args: &Value, window: &desktop::Window, label: Option<&screen::Item>, covers: bool) -> Output {
+/// Turns an action into a question that names exactly what would happen and where.
+pub(crate) fn ask_first(tool: &'static str, args: &Value, window: &desktop::Window, label: Option<&screen::Item>) -> Output {
     let mut args = args.clone();
     args["approved"] = json!(true);
     args["window"] = json!(window.handle);
     args["program"] = json!(screen::program_name(window));
     if let Some(item) = label {
-        args["covers"] = json!(covers);
         args["label"] = json!(item.name);
         args["spot"] = json!([item.rect.left, item.rect.top]);
     }
@@ -1855,9 +1849,8 @@ fn press(args: &Value, cx: &Context) -> Result<Output, Fail> {
             return Err(Fail::Error(format!("{} things in {name} fit \"{what}\": {}.", all.len(), names.join(", ")), if shown { "Say \"click number 1\", or the exact words.".into() } else { "Tell me more about the one you mean.".into() }));
         }
     };
-    let weighty = input::weighty(&item.name, &controls);
-    if must_ask(args, cx, &window, Some(&item.name), weighty) {
-        return Ok(ask_first("input.press", args, &window, Some(item), cx.for_google && !weighty));
+    if must_ask(args, cx, &item.name, input::harm(&item.name, &controls)) {
+        return Ok(ask_first("input.press", args, &window, Some(item)));
     }
     // Outlined for a moment first, so nothing is ever pressed out of sight.
     let _ = cx.desk.marks.show(&window, vec![Mark { rect: item.rect, label: format!("Pressing {}", item.name.chars().take(24).collect::<String>()) }], Box::new(|| None));

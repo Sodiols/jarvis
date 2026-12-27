@@ -4,7 +4,7 @@ import { api, type Boot, type Config, type Recording, type Todo } from "./api.ts
 import { Approval, button } from "./Approval.tsx";
 import { Character } from "./Character.tsx";
 import { look } from "./Core.tsx";
-import { Icon } from "./Hud.tsx";
+import { Icon } from "./Icon.tsx";
 import { JobCard } from "./JobCard.tsx";
 import { drawingIn, Markdown, Sources, type Source } from "./Markdown.tsx";
 import { copyable } from "./Panel.tsx";
@@ -193,7 +193,7 @@ export function Companion() {
         <div className="sheet space-y-2 p-2">
           {waiting.map((t) => <Approval key={t.id} task={t} tools={boot.tools} attempt={attempt} />)}
           {due.map((t) => (
-            <div key={t.id} role="alert" className="flex items-center justify-between gap-4 rounded border border-accent p-3" data-testid="due">
+            <div key={t.id} role="alert" className="flex items-center justify-between gap-4 p-3" data-testid="due">
               <p className="min-w-0 break-words"><span className="text-muted">Reminder:</span> {t.text}</p>
               <div className="flex shrink-0 gap-2">
                 <button className={button} onClick={() => setDue((l) => l.filter((x) => x.id !== t.id))}>Dismiss</button>

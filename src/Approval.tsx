@@ -5,8 +5,8 @@ import type { Task } from "./state.ts";
 
 export type Attempt = (work: () => Promise<unknown>) => Promise<boolean>;
 
-export const base = "rounded px-3 py-1.5 border disabled:opacity-40";
-export const button = `${base} border-line hover:border-muted disabled:hover:border-line`;
+export const button = "btn";
+export const primary = "btn btn-main";
 
 /** Asks for a yes, saying what will happen. */
 export function Approval({ task, tools, attempt }: { task: Task; tools: Tool[]; attempt: Attempt }) {
@@ -27,9 +27,9 @@ export function Approval({ task, tools, attempt }: { task: Task; tools: Tool[]; 
     : task.tool === "input.key" && task.args["key"] === "paste" ? `Paste "${task.args["words"]}"`
     : task.tool === "input.key" ? `Press the ${task.args["key"]} key` : undefined;
   return (
-    <section aria-label="Needs your answer" className="flex items-center justify-between gap-4 rounded border border-warn p-3" data-testid="approval">
+    <section aria-label="Needs your answer" className="flex items-center justify-between gap-4 rounded-2xl border border-warn px-4 py-3" data-testid="approval">
       <div className="min-w-0">
-        <p className="truncate">Allow "{task.request}"?</p>
+        <p className="truncate font-semibold">Allow "{task.request}"?</p>
         {memory && <p className="line-clamp-3 break-words">{memory}</p>}
         {/* The AI may have misunderstood, so say what will happen, not only what was asked. */}
         <p className="line-clamp-3 break-words text-muted">
@@ -38,16 +38,16 @@ export function Approval({ task, tools, attempt }: { task: Task; tools: Tool[]; 
             {[task.args["content"], task.args["text"], task.args["name"], task.args["app"], task.args["url"], task.args["site"], task.args["query"]].filter((x) => typeof x === "string").map((x) => `: ${x}`)}.
           </>}
           {task.args["unsure"] === true && "I marked it on the screen, but I can't tell what it does. "}
-          {task.args["covers"] === true && "For the next 10 minutes I'll also press other harmless things there without asking."}
           {task.risk === "destructive" && " This can't be undone."}
           {documents && " Google will receive the passages of your documents that fit the question. Allow counts for the next 30 minutes."}
           {screen && " Google will receive a picture and the text of the window you are using. Allow counts for the next 30 minutes."}
         </p>
+        <p className="mt-1 text-xs text-faint">You can also say or type “allow” or “no”.</p>
       </div>
       <div className="flex shrink-0 gap-2">
         {screen && <button className={button} onClick={() => void attempt(async () => { await emit("config", await api.changeConfig({ screen_to_google: true })); await api.decide(task.id, true); })}>Always allow</button>}
         <button className={button} onClick={() => void attempt(() => api.decide(task.id, false))}>No</button>
-        <button className={`${base} border-warn text-warn hover:bg-surface`} onClick={() => void attempt(() => api.decide(task.id, true))}>{screen || documents || task.args["covers"] === true ? "Allow" : "Allow once"}</button>
+        <button className={primary} onClick={() => void attempt(() => api.decide(task.id, true))}>{screen || documents ? "Allow" : "Allow once"}</button>
       </div>
     </section>
   );

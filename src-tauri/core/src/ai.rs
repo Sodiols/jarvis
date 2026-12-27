@@ -82,8 +82,6 @@ pub struct Reply {
     pub text: String,
     /// An action the model wants, as (name, arguments).
     pub action: Option<(String, Value)>,
-    /// The model first pretended to have acted, so the owner should confirm what it meant.
-    pub unsure: bool,
 }
 
 fn broken(why: impl std::fmt::Display) -> Fail {
@@ -179,10 +177,7 @@ impl Brain {
     pub fn ask(&self, messages: Value, token: &Token, heard: &dyn Fn(&str)) -> Result<Reply, Fail> {
         match self.answer(&messages, true, token, heard)? {
             Some(reply) => Ok(reply),
-            None => {
-                let reply = self.answer(&messages, false, token, heard)?;
-                Ok(Reply { unsure: true, ..reply.ok_or_else(|| broken("it could not decide what to do"))? })
-            }
+            None => self.answer(&messages, false, token, heard)?.ok_or_else(|| broken("it could not decide what to do")),
         }
     }
 
@@ -224,11 +219,11 @@ impl Brain {
         }
         let Ok(Value::Object(mut reply)) = serde_json::from_str::<Value>(&written) else {
             // Cut off at the length limit. What was said still makes sense; half an action does not.
-            return if said.is_empty() { Err(broken("it gave an answer I can't read")) } else { Ok(Some(Reply { text: said, action: None, unsure: false })) };
+            return if said.is_empty() { Err(broken("it gave an answer I can't read")) } else { Ok(Some(Reply { text: said, action: None })) };
         };
         match reply.remove("do").as_ref().and_then(Value::as_str) {
-            Some("talk") => Ok(Some(Reply { text: said, action: None, unsure: false })),
-            Some(name) => Ok(Some(Reply { text: String::new(), action: Some((name.to_string(), Value::Object(reply))), unsure: false })),
+            Some("talk") => Ok(Some(Reply { text: said, action: None })),
+            Some(name) => Ok(Some(Reply { text: String::new(), action: Some((name.to_string(), Value::Object(reply))) })),
             None => Err(broken("it gave an answer I can't read")),
         }
     }

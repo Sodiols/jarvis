@@ -5,7 +5,7 @@ import type { CoreState } from "./state.ts";
 
 /** The five he can be. All drawn here, so they cost no downloads and stay sharp at any size. */
 export const CHARACTERS: { id: Look; name: string; about: string; voice: string }[] = [
-  { id: "core", name: "Core", about: "Calm rings around a light", voice: "Charon" },
+  { id: "core", name: "Core", about: "A ring of sound around a light", voice: "Charon" },
   { id: "tide", name: "Tide", about: "A drop that moves with the voice", voice: "Aoede" },
   { id: "pip", name: "Pip", about: "A small robot with curious eyes", voice: "Puck" },
   { id: "ember", name: "Ember", about: "A warm little flame", voice: "Fenrir" },
@@ -18,6 +18,8 @@ interface Mood {
   /** How loud he or the owner is, smoothed, from 0 to 1. */
   level: number;
   color: string;
+  /** How large he is drawn, which decides how fine. */
+  size: number;
   state: CoreState;
   /** 0 at rest, 1 when something is going on, eased between. */
   awake: number;
@@ -28,7 +30,7 @@ type Paint = (g: CanvasRenderingContext2D, m: Mood) => void;
 
 /** The page's colours have names; a canvas needs their values. */
 const known = new Map<string, string>();
-const hex = (color: string) => { let v = known.get(color); if (!v) { v = color.startsWith("var(") ? getComputedStyle(document.documentElement).getPropertyValue(color.slice(4, -1)).trim() || "#69ddf5" : color; known.set(color, v); } return v; };
+const hex = (color: string) => { let v = known.get(color); if (!v) { v = color.startsWith("var(") ? getComputedStyle(document.documentElement).getPropertyValue(color.slice(4, -1)).trim() || "#8adcf7" : color; known.set(color, v); } return v; };
 
 const TAU = Math.PI * 2;
 const asleep = (s: CoreState) => s === "DORMANT";
@@ -37,18 +39,34 @@ const shade = (g: CanvasRenderingContext2D, x: number, y: number, r: number, ...
 
 /** All paint on a sheet from -50 to 50. */
 const PAINT: Record<Look, Paint> = {
+  /** A ring made of sound around a light. Small on the desktop it is a few strokes, large it is many fine ones. */
   core(g, m) {
+    const many = m.size > 200 ? 132 : m.size > 90 ? 84 : 36, fine = m.size > 90, t = m.t;
     g.lineCap = "round";
-    const ring = (r: number, w: number, parts: number, gap: number, turn: number, alpha: number) => {
-      g.lineWidth = w; g.globalAlpha = alpha; g.strokeStyle = m.color;
-      for (let i = 0; i < parts; i++) { g.beginPath(); g.arc(0, 0, r, turn + (i * TAU) / parts, turn + ((i + 1 - gap) * TAU) / parts); g.stroke(); }
+    g.fillStyle = shade(g, 0, 0, 50, `${m.color}30`, `${m.color}12`, `${m.color}00`);
+    g.beginPath(); g.arc(0, 0, 50, 0, TAU); g.fill();
+    // How long each stroke is: three slow waves around the ring at rest, and the loudness of the voice on top.
+    const reach = (a: number) => {
+      const wave = Math.sin(a * 3 + t * 0.9) * 0.5 + Math.sin(a * 5 - t * 1.3) * 0.3 + Math.sin(a * 2 - t * 0.6) * 0.2;
+      const voice = Math.abs(Math.sin(a * 7 + t * 9) * Math.sin(a * 3 - t * 6)) + Math.abs(Math.sin(a * 11 - t * 13)) * 0.35;
+      return 2.2 + wave * (0.9 + m.awake * 1.5) + voice * m.level * 13;
     };
-    ring(40, 3, 3, 0.16, m.t * 0.25 + m.awake * m.t * 0.9, 1);
-    ring(31, 2.5, 18, 0.6, -m.t * 0.5 * (0.3 + m.awake), 0.55);
+    g.strokeStyle = m.color; g.lineWidth = fine ? 0.62 : 1.9;
+    for (let i = 0; i < many; i++) {
+      const a = (i / many) * TAU, l = Math.max(fine ? 0.5 : 0.8, reach(a)), x = Math.cos(a), y = Math.sin(a);
+      g.globalAlpha = Math.min(1, 0.34 + l * 0.09 + m.awake * 0.12);
+      g.beginPath(); g.moveTo(x * (33 - l * 0.35), y * (33 - l * 0.35)); g.lineTo(x * (33 + l), y * (33 + l)); g.stroke();
+    }
+    // One open arc that turns, faster while he works.
+    const turn = t * (0.18 + m.awake * 1.7);
+    g.globalAlpha = 0.9; g.lineWidth = fine ? 0.8 : 2.2;
+    g.beginPath(); g.arc(0, 0, 25, turn, turn + 1.9); g.stroke();
+    g.globalAlpha = 0.35; g.beginPath(); g.arc(0, 0, 25, turn + 2.4, turn + TAU - 0.5); g.stroke();
+    if (fine) { g.globalAlpha = 0.5; g.lineWidth = 0.5; g.beginPath(); g.arc(0, 0, 20.5, -turn * 0.6, -turn * 0.6 + 3.6); g.stroke(); }
     g.globalAlpha = 1;
-    const r = 11 + m.level * 13 + Math.sin(m.t * 2) * 0.8;
-    g.fillStyle = shade(g, 0, 0, r * 1.7, "#ffffff", m.color, "transparent");
-    g.beginPath(); g.arc(0, 0, r * 1.7, 0, TAU); g.fill();
+    const r = 8.5 + m.level * 6 + Math.sin(t * 1.6) * 0.5 + m.awake;
+    g.fillStyle = shade(g, 0, 0, r * 2.1, "#ffffff", "#ffffff", m.color, `${m.color}40`, `${m.color}00`);
+    g.beginPath(); g.arc(0, 0, r * 2.1, 0, TAU); g.fill();
   },
   tide(g, m) {
     const N = 9, wild = 2 + m.level * 11 + m.awake * 1.6;
@@ -165,7 +183,7 @@ export function Character({ look, size, state, level, still }: { look: Look; siz
       if (c.width !== px) { c.width = px; c.height = px; }
       g.setTransform(px / 100, 0, 0, px / 100, px / 2, px / 2);
       g.clearRect(-50, -50, 100, 100);
-      const mood: Mood = { t: calm ? 1.2 : t, level: loud, color: hex(looks[state].color), state, awake: calm ? 0 : awake, blink: calm ? 0 : blink };
+      const mood: Mood = { t: calm ? 1.2 : t, level: loud, color: hex(looks[state].color), size, state, awake: calm ? 0 : awake, blink: calm ? 0 : blink };
       g.save();
       if (asleep(state)) g.globalAlpha = 0.5;
       const shake = state === "ERROR" && !calm && until - time > SETTLE - 450 ? Math.sin(time / 22) * 3 : 0;

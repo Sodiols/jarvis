@@ -176,7 +176,7 @@ function Turning({ source, growing }: { source: string; growing?: boolean }) {
   );
 }
 
-const INK: Record<Tone, string> = { accent: "#69ddf5", warm: "#d9842b", violet: "#8f7bea", gold: "#c9b43a", pink: "#d95fb0", good: "#46c99a", bad: "#f16d75", dim: "#5b7186", plain: "#dfe9f1" };
+const INK: Record<Tone, string> = { accent: "#8adcf7", warm: "#d9842b", violet: "#8f7bea", gold: "#c9b43a", pink: "#d95fb0", good: "#46c99a", bad: "#f16d75", dim: "#5b7186", plain: "#dfe9f1" };
 
 function paint(c: HTMLCanvasElement, m: Model, a: number, b: number, age: number, spoken: string) {
   const g = c.getContext("2d")!, W = c.width, H = c.height;
@@ -195,14 +195,14 @@ function paint(c: HTMLCanvasElement, m: Model, a: number, b: number, age: number
     const grown = Math.min(1, Math.max(0, (age - i.i * 160) / 400));
     if (!grown) continue;
     const ink = INK[i.tone], hot = mentions(spoken, i.name);
-    const label = (x: number, y: number) => { if (!i.name) return; g.globalAlpha = grown; g.font = "600 22px Bahnschrift, 'Segoe UI', sans-serif"; g.textAlign = "center"; g.lineWidth = 5; g.strokeStyle = "#050d19"; g.strokeText(i.name, x, y); g.fillStyle = hot ? "#69ddf5" : "#eaf2f8"; g.fillText(i.name, x, y); g.globalAlpha = 1; };
+    const label = (x: number, y: number) => { if (!i.name) return; g.globalAlpha = grown; g.font = "600 22px Bahnschrift, 'Segoe UI', sans-serif"; g.textAlign = "center"; g.lineWidth = 5; g.strokeStyle = "#050d19"; g.strokeText(i.name, x, y); g.fillStyle = hot ? "#8adcf7" : "#eaf2f8"; g.fillText(i.name, x, y); g.globalAlpha = 1; };
     if (i.t === "ball") {
       const p = see(i.at), r = i.r * K * p.k * grown;
       jobs.push({ z: p.z, go: () => {
         const shade = g.createRadialGradient(p.x - r * 0.35, p.y - r * 0.4, r * 0.1, p.x, p.y, r);
-        shade.addColorStop(0, "#ffffff"); shade.addColorStop(0.25, ink); shade.addColorStop(1, "#071425");
+        shade.addColorStop(0, "#ffffff"); shade.addColorStop(0.25, ink); shade.addColorStop(1, "#1e2126");
         g.beginPath(); g.arc(p.x, p.y, Math.max(0.5, r), 0, 7); g.fillStyle = shade; g.fill();
-        if (hot) { g.lineWidth = 3; g.strokeStyle = "#69ddf5"; g.stroke(); }
+        if (hot) { g.lineWidth = 3; g.strokeStyle = "#8adcf7"; g.stroke(); }
         label(p.x, p.y + r + 24);
       } });
     } else if (i.t === "stick") {
@@ -223,7 +223,7 @@ function paint(c: HTMLCanvasElement, m: Model, a: number, b: number, age: number
         // Sides that face away are behind the others.
         if ((p[1]!.x - p[0]!.x) * (p[2]!.y - p[0]!.y) - (p[1]!.y - p[0]!.y) * (p[2]!.x - p[0]!.x) >= 0) continue;
         const light = f[0]![1] === 1 && f[2]![1] === 1 ? 0.55 : f[0]![0] === f[2]![0] ? 0.22 : 0.36;
-        jobs.push({ z: p.reduce((s, v) => s + v.z, 0) / 4, go: () => { g.beginPath(); p.forEach((v, n) => (n ? g.lineTo(v.x, v.y) : g.moveTo(v.x, v.y))); g.closePath(); g.fillStyle = "#071425"; g.fill(); g.globalAlpha = light; g.fillStyle = ink; g.fill(); g.globalAlpha = 1; g.lineWidth = 1.5; g.lineJoin = "round"; g.strokeStyle = ink; g.stroke(); } });
+        jobs.push({ z: p.reduce((s, v) => s + v.z, 0) / 4, go: () => { g.beginPath(); p.forEach((v, n) => (n ? g.lineTo(v.x, v.y) : g.moveTo(v.x, v.y))); g.closePath(); g.fillStyle = "#1e2126"; g.fill(); g.globalAlpha = light; g.fillStyle = ink; g.fill(); g.globalAlpha = 1; g.lineWidth = 1.5; g.lineJoin = "round"; g.strokeStyle = ink; g.stroke(); } });
       }
       const top = see(at(0, 1, 0));
       jobs.push({ z: 1e6, go: () => label(top.x, top.y - 10) });

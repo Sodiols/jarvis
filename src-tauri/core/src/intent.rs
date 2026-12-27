@@ -429,6 +429,24 @@ pub fn wants_explaining(text: &str) -> bool {
     after(text.trim(), &["explain", "summarize", "summarise", "tell me", "teach me", "compare", "describe", "read"]).is_some()
 }
 
+/// Whether these words are a yes or a no to a question on the screen, and nothing else. "Okay" alone is neither, because
+/// people say it to anything.
+pub fn answer(text: &str) -> Option<bool> {
+    const YES: &[&str] = &["yes", "yeah", "yep", "allow", "allowed", "approve", "approved", "confirm", "confirmed", "permission"];
+    const NO: &[&str] = &["no", "nope", "don't", "dont", "never", "deny", "denied", "cancel", "not"];
+    const AROUND: &[&str] = &["i", "you", "it", "that", "this", "is", "are", "have", "my", "please", "jarvis", "okay", "ok", "sure", "go", "ahead", "do", "to", "can", "fine", "once", "thanks", "thank", "now", "just", "granted", "sir"];
+    let text = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    if words.is_empty() || words.len() > 9 || !words.iter().all(|w| YES.contains(w) || NO.contains(w) || AROUND.contains(w)) {
+        return None;
+    }
+    if words.iter().any(|w| NO.contains(w)) {
+        return Some(false);
+    }
+    let pair = |a: &str, b: &str| words.windows(2).any(|p| p == [a, b]);
+    (words.iter().any(|w| YES.contains(w)) || pair("go", "ahead") || pair("do", "it")).then_some(true)
+}
+
 /// True when text looks like it carries a password, key or token. Such text is never stored.
 // shortcut: keyword and prefix rules, will miss an unlabelled password; add entropy checks if models ever write memory.
 pub fn looks_secret(text: &str) -> bool {

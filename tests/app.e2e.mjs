@@ -95,7 +95,7 @@ async function launch() {
   // The small window over the desktop is a page of its own.
   main.small = await attach(app, await until("the companion", async () => (await pages()).find((t) => t.url.includes("companion"))));
   main.pages = pages;
-  await until("the interface", () => main.js(`!!document.querySelector('.hud')`));
+  await until("the interface", () => main.js(`!!document.querySelector('.home')`));
   main.startupMs = Math.round(performance.now() - began);
   await until("the companion's interface", () => main.small.js(`!!document.querySelector('[data-testid=companion]')`));
   // A real window invites real clicks, which would derail the test. The test's own input doesn't come through Windows.
@@ -150,10 +150,10 @@ async function attach(app, page) {
       for (const type of ["rawKeyDown", "char", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "char" ? "\r" : undefined });
     },
     async settings(section) {
-      if (!(await js(`!!document.querySelector('nav[aria-label=Sections]')`))) { await ui.click("Dashboard"); await until("settings", () => js(`!!document.querySelector('nav[aria-label=Sections]')`)); }
+      if (!(await js(`[...document.querySelectorAll('nav button')].some((b) => b.textContent === ${JSON.stringify(section)})`))) { await ui.click("Settings"); await sleep(120); }
       await ui.click(section);
     },
-    async main() { await ui.click("Main screen"); await until("the main screen", () => js(`!!document.querySelector('.hud')`)); },
+    async main() { await ui.click("Home"); await until("the main screen", () => js(`!!document.querySelector('.home')`)); },
     /** Fills in a setting the way a person does: type, then leave the field. */
     async fill(section, label, value) {
       await ui.settings(section);
@@ -195,7 +195,7 @@ let talked = 0;
 try {
   ui = await launch();
   console.log(`1  opens as a native window (interface ready in ${ui.startupMs} ms)`);
-  await until("live readings", () => ui.js(`document.querySelector('[data-testid=hud-system]')?.innerText.includes('%')`));
+  await until("live readings", () => ui.js(`document.querySelector('[data-testid=hud-system]')?.innerText.includes('GB free')`));
   await sleep(4500);
   await ui.shot("empty");
   await ui.fill("You", "What you do", "a developer who makes videos");
@@ -291,7 +291,7 @@ try {
 
   if (await ui.js(`!!document.querySelector('[aria-label="Hold to talk"]')`)) {
     await ui.main();
-    const button = '.dock [aria-label="Hold to talk"]';
+    const button = '.composer [aria-label="Hold to talk"]';
     await ui.mouse("mousePressed", button);
     await until("listening", async () => (await ui.label()) === "Listening");
     await sleep(2500);
@@ -348,8 +348,8 @@ try {
   assert(!readFileSync(join(dir, "config.json"), "utf8").includes(KEY), "the key is in the settings file");
   await ui.main();
   assert(await ui.has("Thinking with Google"));
-  await ui.mouse("mousePressed", '.dock [aria-label="Start talking"]');
-  await ui.mouse("mouseReleased", '.dock [aria-label="End conversation"], .dock [aria-label="Start talking"]');
+  await ui.mouse("mousePressed", '.composer [aria-label="Start talking"]');
+  await ui.mouse("mouseReleased", '.composer [aria-label="End conversation"], .composer [aria-label="Start talking"]');
   const setup = await until("the call", async () => google.received.find((m) => m.setup));
   assert.equal(google.asked, `/live?key=${KEY}`);
   assert.match(setup.setup.systemInstruction.parts[0].text.split("\n")[0], /a developer who makes videos/);
@@ -375,7 +375,7 @@ try {
   await until("him to stop", async () => (await ui.label()) === "Listening");
   const quiet = Math.round(performance.now() - cut);
   google.close(1011, "You exceeded your current quota");
-  await until("the offline voice", () => ui.js(`!!document.querySelector('.dock [aria-label="Hold to talk"]')`));
+  await until("the offline voice", () => ui.js(`!!document.querySelector('.composer [aria-label="Hold to talk"]')`));
   assert(await ui.small.has("free allowance is used up"));
   await ui.settings("Usage");
   await until("usage", () => ui.has("1 conversation,"));

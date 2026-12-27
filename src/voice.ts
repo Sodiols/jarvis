@@ -67,7 +67,7 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
       if (at < 0 || t.origin !== "owner" || t.created_at < born || t.tool === "stop" || t.tool === "panel") continue;
       const over = t.completed_at !== null || t.status === "AWAITING_APPROVAL";
       if (t.status === "AWAITING_APPROVAL") {
-        if (at === 0) say("I need your yes on the screen for that.");
+        if (at === 0) say("Shall I? Say allow, or press it.");
         read.current.set(t.id, 0.5);
         continue;
       }

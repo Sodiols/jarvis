@@ -366,7 +366,7 @@ fn report(socket: &mut Socket, waiting: &mut Vec<Waiting>, host: &dyn Host) -> R
         match host.outcome(w.task) {
             Some((_, true)) if w.told => left.push(w),
             Some((_, true)) => {
-                answer(socket, &w.call, &w.name, "Not done yet. It is waiting for the owner to press Allow or No on the screen.")?;
+                answer(socket, &w.call, &w.name, "Not done yet. It is waiting for the owner to say \"allow\" or \"no\", or to press it on the screen.")?;
                 w.told = true;
                 left.push(w);
             }

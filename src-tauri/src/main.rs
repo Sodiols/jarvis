@@ -11,6 +11,7 @@ use jarvis_core::{
     tools::{spoken_keys, Tool, TOOLS},
 };
 mod panels;
+mod startup;
 
 use serde::Serialize;
 use serde_json::json;
@@ -117,6 +118,13 @@ fn change_config(app: State<App>, handle: AppHandle, change: serde_json::Map<Str
             let old = serde_json::Map::from_iter([("key_open", &before.key_open), ("key_talk", &before.key_talk), ("key_ask", &before.key_ask), ("key_stop", &before.key_stop)].map(|(k, v)| (k.to_string(), json!(v))));
             let _ = engine.change_config(old);
             listen_for_keys(&handle, &before);
+            return Err(problem);
+        }
+    }
+    if before.automatic_startup_enabled != config.automatic_startup_enabled {
+        if let Err(problem) = startup::set(config.automatic_startup_enabled) {
+            // The switch must not say something that isn't so.
+            let _ = engine.change_config(serde_json::Map::from_iter([("automatic_startup_enabled".to_string(), json!(before.automatic_startup_enabled))]));
             return Err(problem);
         }
     }
@@ -582,6 +590,18 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+
+            let engine = app.state::<App>().inner().engine().ok().cloned();
+            // Written again at each start, so that it still points here after JARVIS was moved.
+            if engine.as_ref().is_some_and(|e| e.config().automatic_startup_enabled) {
+                if let Err(e) = startup::set(true) {
+                    eprintln!("{e}");
+                }
+            }
+            // Started by Windows he only takes his place on the desktop, unless there is something to explain.
+            if engine.is_none() || !std::env::args().any(|a| a == startup::QUIETLY) {
+                show(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {

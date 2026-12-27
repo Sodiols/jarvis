@@ -3,7 +3,7 @@
 use crate::{
     desktop::{self, Window},
     google::{self, Question, Trouble},
-    input::{self, How},
+    input::{self, Harm, How},
     marks::Mark,
     screen::{self, Item, Pixels, Seen},
     tools::{ask_first, must_ask, text, working_window, Context, Fail, NoHands, Output},
@@ -110,8 +110,8 @@ pub fn mouse(args: &Value, cx: &Context) -> Result<Output, Fail> {
     let what = args["what"].as_str().unwrap_or("");
     let steps = args["amount"].as_i64().unwrap_or(5).clamp(1, 40) as i32;
     if let How::Scroll(..) = how {
-        if must_ask(args, cx, &window, Some("scroll"), false) {
-            return Ok(ask_first("input.mouse", args, &window, Some(&Item { name: "scroll".into(), kind: "", rect: RECT::default() }), cx.for_google));
+        if must_ask(args, cx, "scroll", Harm::None) {
+            return Ok(ask_first("input.mouse", args, &window, Some(&Item { name: "scroll".into(), kind: "", rect: RECT::default() })));
         }
         let r = desktop::place(window.handle).ok_or_else(|| Fail::Error("That window can't be seen right now.".into(), "Bring it to the front.".into()))?;
         let at = match what { "" => None, _ => match locate("input.mouse", what, args, &screen::look_at(window.clone(), cx.token)?, cx)? { Found::At(s) => Some(middle(&s.item.rect)), Found::Ask(out) => return Ok(out) } };
@@ -146,23 +146,28 @@ pub fn mouse(args: &Value, cx: &Context) -> Result<Output, Fail> {
         // Two clicks there would start whatever it is, also a program.
         return Err(Fail::Error("I don't double-click in File Explorer, because that can start programs.".into(), "Say \"open\" and the name of the file or folder.".into()));
     }
-    let weighty = match how {
-        How::Move => false,
+    // Where the owner points is never a guess.
+    let guess = !spot.sure && spot.by != "pointer";
+    let harm = match how {
+        How::Move => Harm::None,
         // A menu under the right button does nothing until something in it is chosen.
-        How::Right => false,
-        How::Drag => explorer || !spot.sure,
-        _ => !spot.sure || input::weighty(&label, &seen.controls),
+        How::Right => Harm::None,
+        // Dragging there moves files.
+        How::Drag if explorer => Harm::Lasting,
+        _ if guess => Harm::Lasting,
+        How::Drag => Harm::None,
+        _ => input::harm(&label, &seen.controls),
     };
-    if must_ask(args, cx, &window, Some(if label.is_empty() { what } else { &label }), weighty) {
+    if must_ask(args, cx, if label.is_empty() { what } else { &label }, harm) {
         let mut args = args.clone();
         let r = &spot.item.rect;
         args["box"] = json!([r.left - seen.place.left, r.top - seen.place.top, r.right - seen.place.left, r.bottom - seen.place.top]);
         args["print"] = json!(seen.print(r));
-        args["unsure"] = json!(!spot.sure);
+        args["unsure"] = json!(guess);
         // Shown while the question waits, so the owner can see what is meant.
         let _ = cx.desk.marks.show(&window, vec![Mark { rect: wide(r), label: "Here?".into() }], Box::new(|| None));
         let shown = Item { name: if label.is_empty() { "something I can't identify".into() } else { label }, ..spot.item };
-        return Ok(ask_first("input.mouse", &args, &window, Some(&shown), cx.for_google && !weighty));
+        return Ok(ask_first("input.mouse", &args, &window, Some(&shown)));
     }
     let shown = if label.is_empty() { what.to_string() } else { label.clone() };
     let _ = cx.desk.marks.show(&window, vec![Mark { rect: wide(&spot.item.rect), label: shown.chars().take(28).collect() }], Box::new(|| None));
@@ -207,8 +212,8 @@ fn differs(window: &Window, before: Option<screen::Canvas>, cx: &Context) -> Res
 pub fn select(args: &Value, cx: &Context) -> Result<Output, Fail> {
     let words = text(args, "text")?;
     let window = working_window(args)?;
-    if must_ask(args, cx, &window, Some("select text"), false) {
-        return Ok(ask_first("input.select", args, &window, Some(&Item { name: "select text".into(), kind: "", rect: RECT::default() }), cx.for_google));
+    if must_ask(args, cx, "select text", Harm::None) {
+        return Ok(ask_first("input.select", args, &window, Some(&Item { name: "select text".into(), kind: "", rect: RECT::default() })));
     }
     let got = input::select_text(&window, words, cx.token)?;
     Ok(Output::new(format!("I selected \"{}\" in {}.", got.chars().take(80).collect::<String>(), screen::program_name(&window)), json!({ "selected": got })))

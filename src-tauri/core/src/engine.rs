@@ -120,6 +120,12 @@ impl Engine {
         if request.chars().count() > MAX_REQUEST {
             return Err(format!("That is too long. Keep it under {MAX_REQUEST} characters."));
         }
+        // "Allowed" is the button being pressed. Only the owner's own words count, never a step or an AI's.
+        if origin == "owner" {
+            if let Some((question, yes)) = self.question()?.zip(intent::answer(request)) {
+                return self.decide(question, yes);
+            }
+        }
         let config = self.config();
         if config.automation_paused {
             return Err("JARVIS is paused. Resume it to continue.".into());
@@ -204,7 +210,7 @@ impl Engine {
         if plan.tool == "stop" {
             self.stop_work()?;
         }
-        let ask = ask || tools::needs_approval(config.autonomy_mode, tool, &plan.args);
+        let ask = ask || tools::needs_approval(config.autonomy_mode, tool);
         if !ask && lock(&self.running).len() >= MAX_RUNNING {
             return Err(format!("{MAX_RUNNING} tasks are already running. Wait for one to finish or cancel it."));
         }
@@ -294,6 +300,11 @@ impl Engine {
             self.start(task.clone());
         }
         Ok(task)
+    }
+
+    /// The question the owner saw last and hasn't answered yet.
+    fn question(&self) -> Result<Option<i64>, String> {
+        Ok(self.store.tasks_with(Status::AwaitingApproval)?.into_iter().max())
     }
 
     pub fn cancel(&self, id: i64) -> Result<(), String> {
@@ -449,7 +460,7 @@ impl Engine {
     /// Runs what the AI proposed, or asks first when the action or the autonomy mode calls for it.
     fn act(self: &Arc<Self>, id: i64, plan: intent::Intent, unsure: bool) -> Result<(), String> {
         let tool = tools::find(plan.tool).ok_or("That action does not exist.")?;
-        let ask = unsure || tools::needs_approval(self.config().autonomy_mode, tool, &plan.args);
+        let ask = unsure || tools::needs_approval(self.config().autonomy_mode, tool);
         let task = self.store.become_action(id, plan.tool, &plan.args, tool.risk.text(), ask)?;
         self.tell(&task);
         if !ask {
@@ -602,7 +613,7 @@ impl Engine {
         };
         let engine = self.clone();
         thread::spawn(move || {
-            let host = LiveHost { hands: Reach { engine: &engine, origin: "live", request: String::new(), seen: Mutex::default() }, show };
+            let host = LiveHost { hands: Reach { engine: &engine, origin: "live", request: String::new(), seen: Mutex::default() }, show, spoken: Mutex::default() };
             let began = std::time::Instant::now();
             let end = live::talk(&setup, &input, &host);
             let day = engine.config().now().date().to_string();
@@ -798,18 +809,54 @@ impl Hands for Reach<'_> {
 struct LiveHost<'a, F: Fn(Output)> {
     hands: Reach<'a>,
     show: F,
+    spoken: Mutex<Spoken>,
+}
+
+/// The owner's answer to a question, taken from what they say aloud.
+#[derive(Default)]
+struct Spoken {
+    /// What they had already said when the last action was asked for. Only words after that can answer its question.
+    before: String,
+    answer: Option<(bool, std::time::Instant)>,
+}
+
+impl<F: Fn(Output)> LiveHost<'_, F> {
+    /// An answer counts once nothing was added to it for a moment: "yes" may still become "yesterday" or "yes, but".
+    fn settle_answer(&self) {
+        const PAUSE: Duration = Duration::from_millis(700);
+        let mut spoken = lock(&self.spoken);
+        let Some((yes, _)) = spoken.answer.filter(|(_, at)| at.elapsed() > PAUSE) else { return };
+        spoken.answer = None;
+        drop(spoken);
+        if let Ok(Some(question)) = self.hands.engine.question() {
+            let _ = self.hands.engine.decide(question, yes);
+        }
+    }
 }
 
 impl<F: Fn(Output)> live::Host for LiveHost<'_, F> {
     fn output(&self, event: Output) {
+        if let Output::Said { owner, .. } = &event {
+            let mut spoken = lock(&self.spoken);
+            let new = owner.strip_prefix(spoken.before.as_str()).unwrap_or(owner);
+            let waiting = matches!(self.hands.engine.question(), Ok(Some(_)));
+            // His own words arrive here too, and must not start the wait again.
+            let same = spoken.answer.map(|(yes, _)| yes);
+            match intent::answer(new).filter(|_| waiting) {
+                found if found == same => {}
+                found => spoken.answer = found.map(|yes| (yes, std::time::Instant::now())),
+            }
+        }
         (self.show)(event)
     }
 
     fn act(&self, name: &str, args: &serde_json::Value, request: &str) -> Result<i64, String> {
+        lock(&self.spoken).before = request.to_string();
         self.hands.act_for(name, args, request)
     }
 
     fn outcome(&self, id: i64) -> Option<(String, bool)> {
+        self.settle_answer();
         self.hands.outcome(id)
     }
 

@@ -4,10 +4,12 @@ import { api, type Boot, type Config, type GoogleUse, type Snapshot } from "./ap
 import { Character, CHARACTERS } from "./Character.tsx";
 import type { CoreState, Task } from "./state.ts";
 
-export const SECTIONS = ["Start", "You", "Look", "AI", "Offline", "Voice", "Keys", "Screen", "Hands", "Knowledge", "Connections", "Permissions", "Memory", "Day", "Behaviour", "History", "Usage", "About"] as const;
-export type Section = (typeof SECTIONS)[number];
+/** What belongs to the owner, and how JARVIS behaves. */
+export const YOURS = ["History", "Day", "Memory", "Knowledge"] as const;
+export const SETTINGS = ["Start", "You", "Look", "Voice", "AI", "Offline", "Keys", "Screen", "Hands", "Connections", "Permissions", "Behaviour", "Usage", "About"] as const;
+export type Section = (typeof YOURS)[number] | (typeof SETTINGS)[number];
 
-const link = "text-accent hover:underline disabled:opacity-40 disabled:no-underline";
+const link = "link";
 
 export interface SettingsProps {
   section: Section;
@@ -26,9 +28,9 @@ export interface SettingsProps {
 
 function Row({ title, about, children }: { title: string; about?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-8 border-b border-line py-4">
-      <div className="max-w-md"><p>{title}</p>{about && <p className="mt-0.5 text-sm text-muted">{about}</p>}</div>
-      <div className="max-w-md shrink-0 text-right">{children}</div>
+    <div className="row">
+      <div><p>{title}</p>{about && <p className="mt-0.5 text-[13px] text-muted">{about}</p>}</div>
+      {children && <div>{children}</div>}
     </div>
   );
 }
@@ -41,7 +43,7 @@ function Line({ label, value, save, wide, placeholder = "Type here" }: { label: 
   return (
     <input
       aria-label={label} value={text} placeholder={placeholder} spellCheck={false}
-      className={`selectable border-b border-muted bg-transparent pb-1 text-right placeholder:text-muted focus:border-accent ${wide ? "w-96" : "w-56"}`}
+      className={`line-field ${wide ? "w-96" : "w-56"}`}
       onChange={(e) => setText(e.target.value)} onBlur={done} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
     />
   );
@@ -54,7 +56,7 @@ function Folders({ label, value, save }: { label: string; value: string[]; save:
   return (
     <textarea
       aria-label={label} rows={3} value={text} placeholder="One folder per line" spellCheck={false}
-      className="selectable w-96 border border-line bg-surface p-2 font-mono text-xs"
+      className="line-field w-96 font-mono text-xs"
       onChange={(e) => setText(e.target.value)}
       onBlur={() => { if (text !== joined) void save(text.split("\n").map((f) => f.trim()).filter(Boolean)).then((ok) => { if (!ok) setText(joined); }); }}
     />
@@ -69,7 +71,7 @@ function Switch({ label, on, set, disabled }: { label: string; on: boolean; set:
 
 function Pick({ label, value, options, set }: { label: string; value: string; options: [string, string][]; set: (v: string) => void }) {
   return (
-    <select aria-label={label} value={value} onChange={(e) => set(e.target.value)} className="border-b border-muted bg-ground pb-1 text-right">
+    <select aria-label={label} value={value} onChange={(e) => set(e.target.value)} className="line-field">
       {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
     </select>
   );
@@ -82,7 +84,7 @@ export const keysText = (keys: string) => keys.split("+").map((k) => k[0]!.toUpp
 function Keys({ label, value, save }: { label: string; value: string; save: (v: string) => Promise<boolean> }) {
   const [asking, setAsking] = useState(false);
   return (
-    <button className={`rounded border px-3 py-1 font-mono text-sm ${asking ? "border-accent text-accent" : "border-line hover:border-muted"}`} aria-label={`${label}: ${keysText(value)}. Press to change.`}
+    <button className={`btn ${asking ? "btn-main" : ""}`} aria-label={`${label}: ${keysText(value)}. Press to change.`}
       onClick={() => setAsking(true)} onBlur={() => setAsking(false)}
       onKeyDown={(e) => {
         if (!asking || e.key === "Tab") return;
@@ -98,7 +100,7 @@ function Keys({ label, value, save }: { label: string; value: string; save: (v: 
   );
 }
 
-const TRY = ["Visually explain how a black hole works", "What is this?", "Float this window", "Remind me in 20 minutes to stretch", "Open YouTube", "What is on my screen?"];
+export const TRY = ["Visually explain how a black hole works", "What is this?", "Float this window", "Remind me in 20 minutes to stretch", "Open YouTube", "What is on my screen?"];
 
 const SIZES: [Config["companion_size"], string, string][] = [["full", "Bar", "A bar with everything on it. Answers open above it."], ["small", "Small", "Only the character, with a speech bubble. Tools show when you point at him."], ["cursor", "At the mouse", "Follows your mouse and never gets in the way of a click."]];
 
@@ -135,9 +137,9 @@ function KeyBox({ hasKey, setKey }: { hasKey: boolean; setKey: SettingsProps["se
   const [key, setText] = useState("");
   if (hasKey) return <><p className="text-ok">Stored in Windows, encrypted</p><button className={link} onClick={() => void setKey(null)}>Delete key</button></>;
   return (
-    <form className="flex items-end gap-4" onSubmit={(e) => { e.preventDefault(); void setKey(key).then((ok) => { if (ok) setText(""); }); }}>
-      <input type="password" autoComplete="off" spellCheck={false} aria-label="Google key" placeholder="Paste here" value={key} onChange={(e) => setText(e.target.value)} className="w-64 border-b border-muted bg-transparent pb-1 text-right placeholder:text-muted focus:border-accent" />
-      <button className={link} disabled={!key.trim()}>Save key</button>
+    <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); void setKey(key).then((ok) => { if (ok) setText(""); }); }}>
+      <input type="password" autoComplete="off" spellCheck={false} aria-label="Google key" placeholder="Paste here" value={key} onChange={(e) => setText(e.target.value)} className="line-field w-64" />
+      <button className="btn btn-main" disabled={!key.trim()}>Save key</button>
     </form>
   );
 }
@@ -162,6 +164,8 @@ export function Settings(p: SettingsProps) {
   const voiceRow = <Row title="My Google voice" about="Each character starts with one of his own. Changes from the next conversation."><Pick label="My Google voice" value={config.google_voice} set={(v) => void save({ google_voice: v })} options={VOICES.some(([v]) => v === config.google_voice) ? VOICES : [[config.google_voice, config.google_voice], ...VOICES]} />{hasKey && <div className="mt-1"><Hear voice={config.google_voice} /></div>}</Row>;
   const seeing = <Row title="Let Google see your screen without asking" about="Google explains screens better than Gemma, and finds buttons without names. While this is off, I ask you each time before anything on your screen goes to Google."><Switch label="Let Google see it without asking" on={config.screen_to_google} set={(on) => void save({ screen_to_google: on })} /></Row>;
   const keys = ([["key_talk", "Talk to me", "From any program."], ["key_ask", "Type to me", "Shows me over your work, ready to type, or hides me."], ["key_open", "Open the command center", ""], ["key_stop", "Stop everything", "At once: talking, jobs, the mouse and recording."]] as const).map(([k, title, about]) => <Row key={k} title={title} about={about}><Keys label={title} value={config[k]} save={(v) => save({ [k]: v })} /></Row>);
+
+  const startRow = <Row title="Start with Windows" about="I take my place on your desktop when you sign in. This window stays closed."><Switch label="Start with Windows" on={config.automatic_startup_enabled} set={(on) => void save({ automatic_startup_enabled: on })} /></Row>;
 
   switch (section) {
     case "Look":
@@ -192,25 +196,27 @@ export function Settings(p: SettingsProps) {
     case "Start":
       return (
         <>
-          <p className="pb-6">Welcome. A few short steps and I'm ready. You can change all of it later.</p>
-          <Heading n={1}>Who I am</Heading>
+          <Heading>Welcome</Heading>
+          <p className="text-muted">A few short steps and I'm ready. You can change all of it later.</p>
+          <Heading>Who I am</Heading>
           {looks}
-          <Heading n={2}>Something to think with</Heading>
+          <Heading>Something to think with</Heading>
           <Row title={google || (boot.can_think && config.ai_enabled) ? "Ready" : "Not ready"} about={thinks}><button className={link} onClick={() => go("AI")}>Change</button></Row>
           {!hasKey && <Row title="A natural voice" about="Free with a Google Gemini key. Make one in Google AI Studio without adding billing, then paste it here."><KeyBox hasKey={hasKey} setKey={setKey} /></Row>}
           {hasKey && voiceRow}
-          <Heading n={3}>What I may see</Heading>
+          <Heading>What I may see</Heading>
           {seeing}
           <Row title="Your microphone" about="On only while you talk to me, and you always see that I'm listening. Windows asks the first time." />
           <Row title="Your camera" about="Never on by itself. Only for hand control, which you switch on yourself."><button className={link} onClick={() => go("Hands")}>Hands</button></Row>
-          <Heading n={4}>About you</Heading>
+          <Heading>About you</Heading>
           {you}
-          <Heading n={5}>How to call me</Heading>
+          <Heading>How to call me</Heading>
           {keys.slice(0, 2)}
-          <Heading n={6}>What I can do</Heading>
+          {startRow}
+          <Heading>What I can do</Heading>
           <p className="pb-2 text-muted">Say one of these, or press it.</p>
-          <div className="flex flex-wrap gap-2">{TRY.map((t) => <button key={t} className="rounded border border-line px-3 py-1.5 text-sm hover:border-accent" onClick={() => p.ask(t)}>{t}</button>)}</div>
-          {!config.set_up && <button className="mt-8 rounded border border-accent px-4 py-2 text-accent hover:bg-surface" onClick={() => void save({ set_up: true })}>I'm ready</button>}
+          <div className="flex flex-wrap gap-2">{TRY.map((t) => <button key={t} className="btn" onClick={() => p.ask(t)}>{t}</button>)}</div>
+          {!config.set_up && <button className="btn btn-main mt-8" onClick={() => void save({ set_up: true })}>I'm ready</button>}
         </>
       );
     case "You":
@@ -268,28 +274,26 @@ export function Settings(p: SettingsProps) {
           <Row title="Weather" about="Open-Meteo. Needs your city, no account."><button className={link} onClick={() => go("You")}>{config.city ? config.city : "Add your city"}</button></Row>
           <Row title="Git projects" about="Folders I may read Git status from. Add only projects you trust."><Folders label="Git projects" value={config.project_folders} save={(v) => save({ project_folders: v })} /><button className={`${link} mt-2`} onClick={p.chooseProjects}>Choose project folder</button></Row>
           <Row title="Files" about="Folders I may search by file name."><Folders label="Files" value={config.approved_folders} save={(v) => save({ approved_folders: v })} /></Row>
-          <Heading>Accounts</Heading>
-          <p className="pb-2 text-muted">I can't connect to these yet. They need a safe sign-in, which isn't built yet.</p>
-          {["Google Calendar", "Gmail", "Google Drive", "GitHub", "YouTube"].map((a) => <Row key={a} title={a}><span className="text-muted">Not available yet</span></Row>)}
         </>
       );
     case "Behaviour":
       return (
         <>
           <Heading>Behaviour</Heading>
-          <Row title="How much I may do alone" about="I always ask before deleting.">
-            <Pick label="How much I may do alone" value={config.autonomy_mode} set={(v) => void save({ autonomy_mode: v as Config["autonomy_mode"] })} options={[["observer", "Ask before every change"], ["balanced", "Ask before deleting"]]} />
+          <Row title="How much I may do alone" about="What you ask for, I do. I always ask before deleting, paying, or sending something you didn't tell me to send.">
+            <Pick label="How much I may do alone" value={config.autonomy_mode} set={(v) => void save({ autonomy_mode: v as Config["autonomy_mode"] })} options={[["observer", "Ask before every change"], ["balanced", "Ask when it matters"]]} />
           </Row>
           <Row title="Save new memories" about="When you tell me something to keep."><Switch label="Save new memories" on={config.memory_enabled} set={(on) => void save({ memory_enabled: on })} /></Row>
           <Row title="Actions in one long job" about="When they are used up, the job stops where it is, and you can let it go on."><Pick label="Actions in one long job" value={String(config.job_steps)} set={(v) => void save({ job_steps: Number(v) })} options={[...new Set([40, 80, 150, 300, 500, config.job_steps])].sort((a, b) => a - b).map((n) => [String(n), String(n)])} /></Row>
           <Row title="Longest time for a job"><Pick label="Longest time for a job" value={String(config.job_minutes)} set={(v) => void save({ job_minutes: Number(v) })} options={[...new Set([10, 30, 60, 120, 240, config.job_minutes])].sort((a, b) => a - b).map((n) => [String(n), `${n} minutes`])} /></Row>
+          {startRow}
           <Row title="When you close this window" about="I stay in the system tray and over your desktop, so reminders and my keys still work. Choose Exit in the tray to quit." />
         </>
       );
     case "Permissions": case "Memory": case "Day": case "Knowledge": case "Hands":
       return <><Heading>{section}</Heading>{p.pages[section]}</>;
     case "History":
-      return <><div className="flex items-baseline justify-between"><Heading>History</Heading>{tasks.length > 0 && <button className={link} onClick={p.clearHistory}>Clear history</button>}</div>{p.pages.History}</>;
+      return <><div className="flex items-center justify-between"><Heading>History</Heading>{tasks.length > 0 && <button className={link} onClick={p.clearHistory}>Clear history</button>}</div>{p.pages.History}</>;
     case "Usage":
       return <Usage tasks={tasks} />;
     case "About":
@@ -304,7 +308,7 @@ export function Settings(p: SettingsProps) {
   }
 }
 
-const Heading = ({ n, children }: { n?: number; children: ReactNode }) => <h2 className="pt-2 pb-2 text-xl not-first:pt-8">{n && `${n}. `}{children}</h2>;
+const Heading = ({ children }: { children: ReactNode }) => <h2>{children}</h2>;
 const Installed = ({ yes }: { yes: boolean }) => (yes ? <span className="text-ok">Ready</span> : <span className="text-warn">Files not found</span>);
 
 function Usage({ tasks }: { tasks: Task[] }) {

@@ -55,6 +55,7 @@ pub struct Config {
     /// Talk through Google's live voice. Needs a key, and sends the owner's voice to Google while talking.
     pub cloud_processing_enabled: bool,
     pub google_voice: String,
+    /// Start with Windows, showing only the companion.
     pub automatic_startup_enabled: bool,
     pub remote_access_enabled: bool,
     pub memory_enabled: bool,
@@ -160,7 +161,7 @@ impl Default for Config {
             glass: true,
             performance: "auto".into(),
             key_open: "ctrl+alt+j".into(),
-            key_talk: "ctrl+alt+space".into(),
+            key_talk: "ctrl+alt+f".into(),
             key_ask: "ctrl+alt+h".into(),
             key_stop: "ctrl+alt+end".into(),
             knowledge_folders: vec![],
@@ -251,7 +252,6 @@ impl Config {
         let unavailable = [
             ("Wake word", self.wake_word_enabled),
             ("Screen monitoring", self.screen_monitoring_enabled),
-            ("Automatic startup", self.automatic_startup_enabled),
             ("Remote access", self.remote_access_enabled),
             ("Sensitive memory", self.sensitive_memory_enabled),
             ("Automatic shutdown", self.shutdown_after_overnight),
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn shortcuts_stay_out_of_the_way_of_typing() {
-        for good in ["ctrl+alt+j", "ctrl+alt+space", "alt+f8", "ctrl+alt+shift+k", "ctrl+alt+end"] {
+        for good in ["ctrl+alt+j", "ctrl+alt+f", "ctrl+alt+space", "alt+f8", "ctrl+alt+shift+k", "ctrl+alt+end"] {
             assert!(usable_keys(good), "{good}");
         }
         for bad in ["", "j", "ctrl+c", "ctrl+shift+t", "shift+a", "space", "ctrl+ctrl+j", "win+r", "ctrl+alt+", "ctrl+alt+delete", "alt+f99", "Ctrl+Alt+J"] {
@@ -337,6 +337,7 @@ mod tests {
         }
         assert!(Config::default().validate().is_ok());
         assert!(Config { key_ask: "ctrl+alt+j".into(), ..Config::default() }.validate().is_err());
+        assert!(Config { automatic_startup_enabled: true, ..Config::default() }.validate().is_ok());
         assert!(Config { companion_look: "../x".into(), ..Config::default() }.validate().is_err());
     }
 }

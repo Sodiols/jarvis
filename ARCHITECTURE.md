@@ -22,7 +22,7 @@ Google (live.rs, google.rs) --> Reach ---->  2. intent.rs: fixed phrases -> one 
 | `core/src/live.rs`, `live_rules.txt`, `live_tools.json` | The live conversation with Google Gemini |
 | `core/src/secrets.rs` | The Google key, in Windows Credential Manager |
 | `core/src/weather.rs` | Weather from Open-Meteo |
-| `src/Hud.tsx`, `Lens.tsx` | The main screen |
+| `src/Home.tsx` | The first page of the window: him, what was last said, the day and this PC |
 | `src/Settings.tsx` | The 13 settings sections |
 | `src/live.ts`, `public/tap.js` | Microphone and voice streaming for Google |
 | `core/src/google.rs`, `google_rules.txt` | Typed requests through Google, step by step, and Google Search |
@@ -82,7 +82,7 @@ A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL`
 25. **Google Gemini Live (`gemini-4-live`) for the natural voice**, by the owner's decision on 2026-12-26. Sound goes both ways over one WebSocket opened by the Rust core, so the key never reaches the page. Offline speech stays as the fallback.
 26. **Google proposes, the engine decides,** exactly like the offline AI. Functions are blocking, so it can't announce a result before it exists. Deleting waits for a click in the window.
 27. **Memories and to-dos are not sent when a conversation starts.** Google gets them only through the `recall` and `list_tasks` functions. The owner's name, work and city are sent.
-28. **The main screen is a cinematic HUD**, by the owner's decision, overriding the spec's restraint about it. Every reading is real. The outer ring is the current day with reminders on it, the arcs are processor and memory load, and the lens follows the sound level. The style follows the owner's reference picture; the drawings are our own.
+28. **One quiet window**, by the owner's decision of 2026-12-27, instead of the cinematic HUD of V6 that looked like a demo. One near-black ground, no outlines or glow, and the only colour is his own light, the present moment and what is measured. He is the same figure here and on the desktop. Every reading is real. `tests/gallery/app.html` shows it with made-up data.
 29. **The window has no Windows title bar.** The page provides dragging, minimise, maximise and hide.
 30. **Settings save themselves** when a field is left.
 
@@ -113,5 +113,7 @@ A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL`
 54. **Searching documents uses SQLite's word index, and the AI adds synonyms** to the question. A separate model for meaning would take a few hundred megabytes of memory this laptop doesn't have. If answers miss too much, that is the next step.
 55. **Hands are tracked by Google's MediaPipe**, which runs in the window without the internet. It is loaded only when the hand window opens. It is timed on the graphics chip and, when that is slow, on the processor, and the quicker one stays.
 56. **Beside the mouse, clicks go through him**, except while something waits for an answer.
+57. **He asks only before loss**, or before speaking for the owner without being told. Everything else that was asked for just happens. See SECURITY.md.
+58. **Starting with Windows** is one value under the owner's "Run" key, which Task Manager shows. Started that way, only the companion appears.
 
 Not built, because nothing uses them yet: resuming a list of fixed steps after a restart.

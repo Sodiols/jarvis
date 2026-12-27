@@ -19,15 +19,26 @@ use windows::{
     },
 };
 
-/// Labels whose press can send, spend, delete or change who has access. These always need a yes.
-const WEIGHTY: &[&str] = &[
-    "send", "submit", "buy", "purchase", "pay", "order", "checkout", "donate", "transfer", "withdraw", "deposit", "trade", "sell", "bid", "book", "reserve", "delete", "remove", "erase", "clear", "discard",
-    "trash", "empty", "format", "reset", "wipe", "uninstall", "install", "update", "upgrade", "post", "publish", "share", "reply", "tweet", "comment", "upload", "deploy", "merge", "push", "commit", "release",
-    "allow", "accept", "agree", "approve", "authorize", "grant", "confirm", "enable", "disable", "deactivate", "subscribe", "unsubscribe", "follow", "unfollow", "block", "report", "invite", "join", "leave",
-    "signin", "signup", "login", "logout", "register", "restart", "reboot", "shutdown", "overwrite", "replace", "revoke", "cancel", "call", "dial",
+/// How much a press can do.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Harm {
+    None,
+    /// Speaks or decides in the owner's name. Done when they said so in these words, and asked about when it is an AI's idea.
+    Theirs,
+    /// Takes away files or money. Always asked about.
+    Lasting,
+}
+/// Labels that delete, overwrite or spend.
+const LASTING: &[&str] = &["delete", "remove", "erase", "trash", "wipe", "format", "uninstall", "overwrite", "discard", "buy", "purchase", "pay", "order", "checkout", "donate", "transfer", "withdraw", "deposit", "trade", "sell", "bid"];
+const LASTING_PAIRS: &[(&str, &str)] = &[("check", "out"), ("clear", "history"), ("clear", "data"), ("empty", "recycle"), ("factory", "reset"), ("don", "t")];
+/// Labels that send, publish, agree, or change who has access.
+const THEIRS: &[&str] = &[
+    "send", "submit", "book", "reserve", "replace", "reset", "install", "post", "publish", "share", "reply", "tweet", "comment", "upload", "deploy", "merge", "push", "commit", "release",
+    "allow", "accept", "agree", "approve", "authorize", "grant", "confirm", "deactivate", "subscribe", "unsubscribe", "follow", "unfollow", "block", "report", "invite", "join", "leave",
+    "signin", "signup", "login", "logout", "register", "restart", "reboot", "shutdown", "revoke", "call", "dial",
 ];
 /// Words of two that mean the same. Compared as neighbours.
-const WEIGHTY_PAIRS: &[(&str, &str)] = &[("sign", "in"), ("sign", "out"), ("sign", "up"), ("log", "in"), ("log", "out"), ("log", "on"), ("log", "off"), ("shut", "down"), ("turn", "off"), ("don", "t"), ("check", "out"), ("add", "account"), ("run", "anyway"), ("continue", "anyway")];
+const THEIRS_PAIRS: &[(&str, &str)] = &[("sign", "in"), ("sign", "out"), ("sign", "up"), ("log", "in"), ("log", "out"), ("log", "on"), ("log", "off"), ("shut", "down"), ("add", "account"), ("run", "anyway"), ("continue", "anyway")];
 /// Answers that mean nothing without their question.
 const ANSWERS: &[&str] = &["yes", "ok", "okay", "continue", "next", "finish", "proceed", "apply", "done"];
 
@@ -35,16 +46,30 @@ fn words(text: &str) -> Vec<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
-fn weighty_words(text: &str) -> bool {
+fn harm_in(text: &str) -> Harm {
     let w = words(text);
-    w.iter().any(|x| WEIGHTY.contains(&x.as_str())) || w.windows(2).any(|p| WEIGHTY_PAIRS.contains(&(p[0].as_str(), p[1].as_str())))
+    let has = |single: &[&str], pairs: &[(&str, &str)]| w.iter().any(|x| single.contains(&x.as_str())) || w.windows(2).any(|p| pairs.contains(&(p[0].as_str(), p[1].as_str())));
+    if has(LASTING, LASTING_PAIRS) { Harm::Lasting } else if has(THEIRS, THEIRS_PAIRS) { Harm::Theirs } else { Harm::None }
 }
 
-/// Whether pressing something could do harm that is hard to undo. "OK" is judged by the question it answers.
-pub fn weighty(label: &str, around: &[Item]) -> bool {
-    let w = words(label);
-    // No readable name means nobody can say what it does.
-    w.is_empty() || weighty_words(label) || (w.iter().any(|x| ANSWERS.contains(&x.as_str())) && around.iter().any(|i| i.kind != "link" && weighty_words(&i.name)))
+/// What pressing something can do, by its name. "OK" is judged by the question it answers.
+pub fn harm(label: &str, around: &[Item]) -> Harm {
+    let answers = words(label).iter().any(|x| ANSWERS.contains(&x.as_str()));
+    let question = around.iter().filter(|i| answers && i.kind != "link").map(|i| harm_in(&i.name)).max();
+    harm_in(label).max(question.unwrap_or(Harm::None))
+}
+
+/// Whether the owner said the telling words of a label: "click send" means "Send message" too.
+pub fn told(label: &str, request: &str) -> bool {
+    let (said, label) = (words(request), words(label));
+    let telling: Vec<&String> = label.iter().filter(|w| THEIRS.contains(&w.as_str()) || ANSWERS.contains(&w.as_str())).collect();
+    let all = if telling.is_empty() { label.iter().collect() } else { telling };
+    !all.is_empty() && all.iter().all(|w| said.contains(w))
+}
+
+/// Pressing Enter sends the message or pays where there is a button for that.
+pub fn enter_presses(controls: &[Item]) -> Option<&Item> {
+    controls.iter().find(|c| c.kind == "button" && words(&c.name).first().is_some_and(|w| ["send", "pay", "buy", "purchase"].contains(&w.as_str())))
 }
 
 /// Why JARVIS won't touch a window, or None when he may.
@@ -622,14 +647,20 @@ mod tests {
 
     #[test]
     fn knows_what_needs_a_yes() {
-        for label in ["Send", "Send now", "Place order", "Buy it now", "Delete account", "Sign in", "Log out", "Don't save", "Pay $5", "Post", "Allow", "Install", "Confirm and pay", "", "...", "Unsubscribe", "Turn off"] {
-            assert!(weighty(label, &[]), "{label}");
+        for label in ["Place order", "Buy it now", "Delete account", "Don't save", "Pay $5", "Confirm and pay", "Clear history"] {
+            assert_eq!(harm(label, &[]), Harm::Lasting, "{label}");
         }
-        for label in ["Settings", "Search", "Bold", "Next page", "Zoom in", "File", "Show details", "Ascending", "OK", "Yes"] {
-            assert!(!weighty(label, &[item("Zoom level", "text")]), "{label}");
+        for label in ["Send", "Send now", "Sign in", "Log out", "Post", "Allow", "Install", "Unsubscribe"] {
+            assert_eq!(harm(label, &[]), Harm::Theirs, "{label}");
         }
+        for label in ["Settings", "Search", "Bold", "Next page", "Zoom in", "File", "Show details", "Ascending", "OK", "Yes", "Clear", "Clear entry", "Five", "Equals", "Cancel", "Turn off", ""] {
+            assert_eq!(harm(label, &[item("Zoom level", "text")]), Harm::None, "{label}");
+        }
+        assert!(told("Send message", "write hello to Sam and send it") && told("Post", "click post") && !told("Post", "open my blog") && !told("Send", "what does this page say"));
+        assert_eq!(enter_presses(&[item("Share", "button"), item("Send now", "button")]).map(|i| i.name.as_str()), Some("Send now"));
+        assert!(enter_presses(&[item("Share", "button"), item("Search", "button"), item("Send feedback", "link")]).is_none());
         let question = [item("Do you want to delete 12 files?", "text"), item("OK", "button")];
-        assert!(weighty("OK", &question) && weighty("Yes", &question) && !weighty("Zoom", &question));
+        assert_eq!([harm("OK", &question), harm("Yes", &question), harm("Zoom", &question)], [Harm::Lasting, Harm::Lasting, Harm::None]);
     }
 
     #[test]
