@@ -162,6 +162,8 @@ export function Settings(p: SettingsProps) {
 
   const looks = <Looks value={config.companion_look} set={(v) => void save({ companion_look: v, google_voice: CHARACTERS.find((c) => c.id === v)!.voice })} />;
   const voiceRow = <Row title="My Google voice" about="Each character starts with one of his own. Changes from the next conversation."><Pick label="My Google voice" value={config.google_voice} set={(v) => void save({ google_voice: v })} options={VOICES.some(([v]) => v === config.google_voice) ? VOICES : [[config.google_voice, config.google_voice], ...VOICES]} />{hasKey && <div className="mt-1"><Hear voice={config.google_voice} /></div>}</Row>;
+  const ownVoice = <Row title="One voice" about="I read typed answers in my Google voice too, about a second later than Windows' voice would. Your lists, notes, files and screen are always read by Windows' voice, on this PC."><Switch label="One voice" on={config.own_voice} set={(on) => void save({ own_voice: on })} /></Row>;
+  const myWords = <Row title="Words I should know" about="Names and words you say often, with commas between them. They help me hear you right, here and at Google."><Line wide label="Words I should know" value={config.my_words} save={(v) => save({ my_words: v })} placeholder="Rahim, Dhanmondi, a project name" /></Row>;
   const seeing = <Row title="Let Google see your screen without asking" about="Google explains screens better than Gemma, and finds buttons without names. While this is off, I ask you each time before anything on your screen goes to Google."><Switch label="Let Google see it without asking" on={config.screen_to_google} set={(on) => void save({ screen_to_google: on })} /></Row>;
   const watching = <Row title="Show Google your window while we talk" about="Google then sees the window you are using as it changes, up to one picture a second, and only during a conversation. Never password managers, windows that hide themselves, or pictures that seem to show a password. I say so for as long as it lasts."><Switch label="Show Google your window while we talk" on={config.screen_live} set={(on) => void save({ screen_live: on })} /></Row>;
   const pointer = <Row title="Pointer speed" about="How fast the mouse travels when I move it."><Pick label="Pointer speed" value={String(config.pointer_speed)} set={(v) => void save({ pointer_speed: Number(v) })} options={[["50", "Calm"], ["100", "Normal"], ["200", "Quick"], ...(["50", "100", "200"].includes(String(config.pointer_speed)) ? [] : [[String(config.pointer_speed), `${config.pointer_speed}%`] as [string, string]])]} /></Row>;
@@ -240,6 +242,7 @@ export function Settings(p: SettingsProps) {
           <p className="pb-2 text-muted">These run on this PC. They have no limits and send nothing anywhere.</p>
           <Row title="Thinking" about="Gemma 4 E2B. Uses about 2.7 GB of memory while awake, and lets go after 5 quiet minutes."><Installed yes={boot.can_think} /></Row>
           <Row title="Hearing" about="Whisper. Recordings are never saved."><Installed yes={boot.can_hear} /></Row>
+          <Row title="Listen more carefully" about="Uses the larger model: about three seconds slower, and better with accents and names. Only for listening without Google."><Switch label="Listen more carefully" on={config.careful_hearing} set={(on) => void save({ careful_hearing: on })} /></Row>
           <Row title="Speaking" about="A voice that comes with Windows."><span className="text-ok">Ready</span></Row>
         </>
       );
@@ -249,6 +252,8 @@ export function Settings(p: SettingsProps) {
           <Heading>Voice</Heading>
           {googleSwitch}
           {voiceRow}
+          {ownVoice}
+          {myWords}
           <Row title="How I answer" about="Aloud I keep it short. The written version has the details."><Pick label="How I answer" value={config.answer_mode} set={(v) => void save({ answer_mode: v as Config["answer_mode"] })} options={[["both", "Speak and write"], ["speak", "Speak only"], ["write", "Write only"]]} /></Row>
         </>
       );

@@ -1,15 +1,21 @@
 # Known issues
 
-## V8: what is open
+## V8 and V8.1: what is open
 
-- **Real Google was never used**, only a pretend one on this PC: spoken corrections, holding his voice back on action turns, the shared view, harder thinking for harder requests. Whether the shared view's message is accepted by the real service is read from Google's documentation, which names the field but shows no raw example.
+- **Real Google was never used**, only a pretend one on this PC. New in V8.1 and read only from Google's documentation: reading aloud with the speech service, looking things up beside the talk, Indian English for listening, the shorter pause at the end of a sentence. If Google refuses how a conversation is set up, he asks for less, twice. The rest shows in the [owner's checklist](OWNER_CHECKLIST.md).
+- **No Bangladeshi accent was ever heard by a test.** `en-IN` first is a guess from Google's list of languages and could be worse than before.
 - **CapCut was never opened.** Values painted by a program itself are read by Windows' text recognition and changed by double-clicking the number, typing and Enter. In CapCut that may need another gesture.
+- **Behind the owner's window he can't do everything.** Values, text into a named field and presses work without mouse and keyboard, tried in Windows' own controls and in Edge. Keys, dragging, painted numbers, right clicks and programs without named controls need the front, so he waits for 7 quiet seconds. CapCut is probably one of those.
+- **Typing with keys can lose a few letters to another window** that comes forward in that very moment, 6 at most by design. He stops and says so.
+- **A program that insists on coming forward** when one of its buttons is pressed gets sent back within milliseconds. A letter typed in just that moment could land there. Not seen with Windows' own controls; not tried with the owner typing beside Edge or Chrome.
+- **He has no mouse pointer of his own.** Windows has one. A second desktop would have its own, but can't show programs that are already open.
+- **The first time somebody talks over him in a conversation, it can take a second.** The browser part removes his echo and swallows the first word while it is still learning. After that 0.2 to 0.4 seconds, measured with a computer voice in a pretend microphone.
 - **Windows shows a new value, but did the program take it?** Fields and old sliders are changed the way a person would, and the test editor's own log agrees. Another program could still ignore it, and JARVIS would not know.
-- Qt, WPF and similar programs get their text typed instead, because they may ignore a value given directly. That needs the window in front. Tried with none of them.
-- **Cutting him off by talking** happens in the window by loudness, before Google notices. The threshold was set at a desk without a person: he may stop when something else is loud, or not at a quiet word.
-- When he must not say what he was about to say, Windows' own voice says the truth instead. The change of voice is noticeable.
+- Qt, WPF and similar programs get their text typed instead, because they may ignore a value given directly. Tried with none of them.
+- His voice while talking and while reading come from two Google services with the same voice name. Whether they sound the same was not heard.
+- **Without Google, a spoken request takes about 16 seconds** in the app test, although listening alone takes 2. The offline AI is probably loading at the same time. Not looked into, and not compared with V7.
+- Private results are read by Windows' voice on purpose, so there are still two voices.
 - Claims are recognised in English wordings that are listed in `truth.rs`. An unusual one can slip through in writing; aloud too.
-- Settings saved by V8 contain `screen_live` and `pointer_speed`. V7 doesn't know them, sets the file aside and starts in observer mode. Keep a copy of `config.json` before going back.
 - "From the original" is known until JARVIS is closed, or 20 minutes pass without a change.
 
 ## Not tried for real

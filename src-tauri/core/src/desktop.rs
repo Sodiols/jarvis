@@ -19,15 +19,15 @@ use windows::{
             Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
-            Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT},
+            Input::KeyboardAndMouse::{IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT},
             Shell::{
                 BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
                 SHGetKnownFolderItem, ShellExecuteW, KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
             },
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+                EnumWindows, GetClassNameW, GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongW, GetWindowRect, IsHungAppWindow, SetWindowPos, GetWindowTextW, GetWindowThreadProcessId,
                 IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_MAXIMIZE, SW_MINIMIZE,
-                SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WS_EX_TOOLWINDOW,
+                SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, GW_OWNER, HWND_BOTTOM, WM_CLOSE, WS_EX_TOOLWINDOW,
             },
         },
     },
@@ -299,10 +299,58 @@ fn describe(h: HWND) -> Option<Window> {
         if cloaked != 0 || title.is_empty() || pid == std::process::id() || class == "Progman" {
             return None;
         }
+        Some(facts(h, title, class, pid))
+    }
+}
+
+fn facts(h: HWND, title: String, class: String, pid: u32) -> Window {
+    unsafe {
         let (program, process_id) = program(pid);
         let own = SHGetPropertyStoreForWindow::<IPropertyStore>(h).and_then(|s| s.GetValue(&PKEY_AppUserModel_ID)).map(|v| v.to_string()).unwrap_or_default();
         let app_id = if own.is_empty() { process_id } else { own };
-        Some(Window { handle: h.0 as isize, title, pid, program, app_id, class, minimized: IsIconic(h).as_bool() })
+        Window { handle: h.0 as isize, title, pid, program, app_id, class, minimized: IsIconic(h).as_bool() }
+    }
+}
+
+/// The open dialog that has to be answered before a window can be used again. None when nothing is in the way.
+pub fn in_the_way(handle: isize) -> Option<Window> {
+    unsafe {
+        if !IsWindow(Some(hwnd(handle))).as_bool() || IsWindowEnabled(hwnd(handle)).as_bool() {
+            return None;
+        }
+        // A dialog can have one of its own, so the last one of the chain counts.
+        let top = GetLastActivePopup(hwnd(handle));
+        if top == hwnd(handle) || !IsWindowVisible(top).as_bool() || !IsWindowEnabled(top).as_bool() {
+            return None;
+        }
+        let mut text = [0u16; 512];
+        let n = GetWindowTextW(top, &mut text) as usize;
+        let title = String::from_utf16_lossy(&text[..n]);
+        let n = GetClassNameW(top, &mut text) as usize;
+        let mut pid = 0;
+        GetWindowThreadProcessId(top, Some(&mut pid));
+        (pid != std::process::id()).then(|| facts(top, title, String::from_utf16_lossy(&text[..n]), pid))
+    }
+}
+
+/// The window a dialog belongs to, or 0.
+pub fn owner(handle: isize) -> isize {
+    unsafe { GetWindow(hwnd(handle), GW_OWNER) }.map_or(0, |h| h.0 as isize)
+}
+
+/// Whether a program has stopped answering Windows.
+pub fn frozen(handle: isize) -> bool {
+    unsafe { IsHungAppWindow(hwnd(handle)) }.as_bool()
+}
+
+/// Opens a minimized window again behind everything else, because only an open one describes and draws itself.
+pub fn unfold_behind(handle: isize) {
+    unsafe {
+        // Before it shows as well, or it would appear in front for a moment.
+        let down = || SetWindowPos(hwnd(handle), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = down();
+        let _ = ShowWindow(hwnd(handle), SW_SHOWNOACTIVATE);
+        let _ = down();
     }
 }
 
@@ -328,8 +376,12 @@ pub fn active() -> Option<Window> {
     describe(front).or_else(|| windows().into_iter().find(|w| !w.minimized))
 }
 
+/// Windows names no front window for a moment while one is changing, and then none is: keys sent now could land in either.
+/// Only on a desktop nobody sees, where there never is one, the topmost counts.
 pub fn front() -> isize {
-    unsafe { GetForegroundWindow() }.0 as isize
+    static SEEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() && !*SEEN.get_or_init(is_seen) { windows().into_iter().find(|w| !w.minimized).map_or(0, |w| w.handle) } else { front.0 as isize }
 }
 
 fn file_name(path: &str) -> &str {

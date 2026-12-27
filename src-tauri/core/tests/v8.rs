@@ -269,6 +269,32 @@ fn a_correction_reaches_a_plan_that_is_being_made() {
     rig.engine.set_google_key(None).unwrap();
 }
 
+/// The owner changes a job that is running. Its next step already knows, what was done stays done, and a restart keeps it.
+#[test]
+fn a_running_job_can_be_changed() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let (_, asked) = slow_google(vec![
+        (0, calls(&[("plan_steps", json!({"steps": ["Add milk", "Add butter"]})), ("add_task", json!({"task": "milk"})), ("list_tasks", json!({})), ("step_done", json!({"number": 1, "seen": "milk is there"}))])),
+        // Thought up before the change arrived, so it must not happen.
+        (900, calls(&[("add_task", json!({"task": "butter"}))])),
+        (0, calls(&[("plan_steps", json!({"steps": ["Add milk", "Add jam"]})), ("add_task", json!({"task": "jam"})), ("list_tasks", json!({})), ("step_done", json!({"number": 2, "seen": "jam is there"}))])),
+        (0, calls(&[("job_finished", json!({"summary": "Milk and jam are on the list."}))])),
+    ]);
+    rig.engine.set_google_key(Some("pretend-key-000000000096")).unwrap();
+    assert!(rig.ask("change the job: jam instead of butter").error.unwrap().contains("No job is running"));
+    let id = rig.engine.submit("start a job to put milk and butter on my list").unwrap().id;
+    let end = Instant::now() + Duration::from_secs(10);
+    while asked.lock().unwrap().len() < 2 { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(10)); }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(rig.engine.submit("change the job: jam instead of butter").unwrap().tool.as_deref(), Some("job.control"));
+    let t = rig.wait(id);
+    assert_eq!(t.status, Status::Completed, "{t:?}");
+    assert_eq!(rig.engine.todos().unwrap().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["milk", "jam"]);
+    assert!(t.data.unwrap()["notes"].to_string().contains("jam instead of butter"));
+    rig.engine.set_google_key(None).unwrap();
+}
+
 #[test]
 fn google_sees_the_window_only_while_it_is_shared() {
     let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,5 +334,132 @@ fn google_sees_the_window_only_while_it_is_shared() {
     assert_eq!(looked.load(Ordering::SeqCst), at, "a paused JARVIS sees nothing");
     let _ = google.close(None);
     rig.engine.set_paused(false).unwrap();
+    rig.engine.set_google_key(None).unwrap();
+}
+
+/// Google refuses how the conversation is set up, twice. He asks for less each time, and still gets to talk.
+#[test]
+fn a_refused_setup_is_tried_again_with_less() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    rig.configure(|c| c.my_words = "Rahim, Dhanmondi".into());
+    rig.engine.set_google_key(Some("pretend-key-000000000093")).unwrap();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::env::set_var("JARVIS_LIVE_ADDRESS", format!("ws://{}/live", server.local_addr().unwrap()));
+    let (tx, seen) = mpsc::channel();
+    rig.engine.go_live(move |o| if let jarvis_core::live::Output::Listening = o { let _ = tx.send(()); }, |_| ()).unwrap();
+    let mut setups = vec![];
+    for round in 0..3 {
+        let mut google = tungstenite::accept(server.accept().unwrap().0).unwrap();
+        setups.push(next(&mut google)["setup"].clone());
+        if round < 2 {
+            google.close(Some(tungstenite::protocol::CloseFrame { code: 1007.into(), reason: "invalid argument".into() })).unwrap();
+            while google.read().is_ok() {}
+        } else {
+            tell(&mut google, json!({"setupComplete": {}}));
+            seen.recv_timeout(Duration::from_secs(5)).expect("he never got ready");
+            rig.engine.hang_up();
+        }
+    }
+    let words = setups[0]["inputAudioTranscription"]["customVocabulary"].as_array().unwrap();
+    assert_eq!((words[0].as_str(), words[1].as_str()), (Some("Rahim"), Some("Dhanmondi")), "the owner's own words come first");
+    assert!(words.len() <= 100 && setups[0]["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] == 600);
+    assert!(setups[1].get("realtimeInputConfig").is_none() && setups[1]["inputAudioTranscription"]["languageCodes"] == json!(["en-US"]));
+    assert_eq!(setups[2]["inputAudioTranscription"], json!({}));
+    rig.engine.set_google_key(None).unwrap();
+}
+
+/// Google calls a turn complete only when the answer would have been played. What was held back to be checked comes as soon
+/// as the answer is made, once, and also when its words arrive after its sound.
+#[test]
+fn a_checked_answer_is_heard_as_soon_as_it_is_made() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let (mut google, seen) = talk(&rig);
+    let sound = json!({"modelTurn": {"parts": [{"inlineData": {"data": "AAAAAA=="}}]}});
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "Put flour on my list."}}}));
+    tell(&mut google, json!({"toolCall": {"functionCalls": [{"id": "a", "name": "add_task", "args": {"task": "flour"}}]}}));
+    assert!(result(&next(&mut google)).starts_with("Done."));
+    seen.try_iter().count();
+    tell(&mut google, json!({"serverContent": sound}));
+    tell(&mut google, json!({"serverContent": {"generationComplete": true}}));
+    std::thread::sleep(Duration::from_millis(60));
+    let began = Instant::now();
+    tell(&mut google, json!({"serverContent": {"outputTranscription": {"text": "Flour is on your list."}}}));
+    let heard: Vec<String> = std::iter::from_fn(|| seen.recv_timeout(Duration::from_millis(900)).ok()).collect();
+    assert_eq!(heard.iter().filter(|s| *s == "sound 4").count(), 1, "{heard:?}");
+    assert!(heard.contains(&"Put flour on my list. | Flour is on your list.".to_string()) && !heard.iter().any(|s| s.starts_with("instead")), "{heard:?}");
+    assert!(began.elapsed() < Duration::from_secs(3));
+    // The turn ends seconds later. Nothing is heard or judged twice.
+    tell(&mut google, json!({"serverContent": {"turnComplete": true}}));
+    let after: Vec<String> = std::iter::from_fn(|| seen.recv_timeout(Duration::from_millis(500)).ok()).collect();
+    assert_eq!(after, ["over"]);
+    // A claim without anything behind it is caught at the same moment.
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "Now add butter."}}}));
+    tell(&mut google, json!({"serverContent": sound}));
+    tell(&mut google, json!({"serverContent": {"outputTranscription": {"text": "Done, butter is added."}, "generationComplete": true}}));
+    let heard: Vec<String> = std::iter::from_fn(|| seen.recv_timeout(Duration::from_millis(900)).ok()).collect();
+    assert!(!heard.contains(&"sound 4".to_string()) && heard.iter().any(|s| s.starts_with("instead I haven't done that")), "{heard:?}");
+    rig.engine.hang_up();
+    rig.engine.set_google_key(None).unwrap();
+}
+
+/// While he looks something up, the talk goes on. The result comes when nobody speaks, and his answer isn't held back.
+#[test]
+fn he_goes_on_talking_while_he_looks_something_up() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    rig.files(30_000);
+    let (mut google, seen) = talk(&rig);
+    let until = |what: &str| { let mut all = vec![]; while !all.iter().any(|s: &String| s.starts_with(what)) { all.push(seen.recv_timeout(Duration::from_secs(8)).unwrap_or_else(|_| panic!("never {what}: {all:?}"))); } all };
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "Find my file called note-29999."}}}));
+    tell(&mut google, json!({"toolCall": {"functionCalls": [{"id": "s", "name": "find_files", "args": {"name": "note-29999"}}]}}));
+    // Another question, before the files are found: heard at once, and not at the end of the search.
+    tell(&mut google, json!({"serverContent": {"outputTranscription": {"text": "I'm looking."}, "turnComplete": true}}));
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "Why is the sky blue?"}}}));
+    tell(&mut google, json!({"serverContent": {"outputTranscription": {"text": "Because blue light scatters most."}, "modelTurn": {"parts": [{"inlineData": {"data": "AAAAAA=="}}]}}}));
+    until("sound 4");
+    tell(&mut google, json!({"serverContent": {"turnComplete": true}}));
+    until("over");
+    let answer = next(&mut google);
+    let one = &answer["toolResponse"]["functionResponses"][0];
+    assert!(result(&answer).contains("note-29999") && one["scheduling"] == "WHEN_IDLE", "{answer}");
+    assert!(!result(&answer).contains(":\\"), "the whole way there names the owner's account: {answer}");
+    // What he found is told without new words of the owner's, and flows like any talk.
+    tell(&mut google, json!({"serverContent": {"outputTranscription": {"text": "I found it in the last folder."}, "modelTurn": {"parts": [{"inlineData": {"data": "AAAAAA=="}}]}}}));
+    until("sound 4");
+    rig.engine.hang_up();
+    rig.engine.set_google_key(None).unwrap();
+}
+
+/// Typed answers are read in his own voice, word for word. What is private never goes there, and a used up allowance or a
+/// broken answer leaves the reading to Windows.
+#[test]
+fn he_reads_in_his_own_voice_and_keeps_private_things_here() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let sound = |samples: &[u8]| { use base64::Engine; let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\xc0\x5d\0\0\x80\xbb\0\0\x02\0\x10\0data".to_vec(); wav.extend((samples.len() as u32).to_le_bytes()); wav.extend(samples); base64::engine::general_purpose::STANDARD.encode(wav) };
+    let good = json!({"steps": [{"type": "thought"}, {"type": "model_output", "content": [{"type": "audio", "data": sound(&[1, 2, 3, 4])}]}]}).to_string();
+    let asked = typed_google(vec![(200, good.clone()), (429, "quota".into()), (200, good.clone()), (200, "{}".into())]);
+    assert!(rig.engine.read_aloud(None, "Hello").is_err(), "without a key nothing is sent");
+    rig.engine.set_google_key(Some("pretend-key-000000000094")).unwrap();
+    assert_eq!(rig.engine.read_aloud(None, "Contrast is now 25.").unwrap(), [1, 2, 3, 4]);
+    let sent = asked.lock().unwrap()[0].clone();
+    assert!(sent.0.starts_with("POST /interactions ") && !sent.0.contains("?key"), "{}", sent.0);
+    assert_eq!(sent.1["input"][0]["content"][0]["text"], "Contrast is now 25.");
+    assert!(sent.1["store"] == false && sent.1["generation_config"]["speech_config"][0]["voice"] == rig.engine.config().google_voice.as_str());
+    // The cheaper model is used up, so the next one reads, and the first is left alone for a while.
+    assert_eq!(rig.engine.read_aloud(None, "Second.").unwrap(), [1, 2, 3, 4]);
+    let models: Vec<_> = asked.lock().unwrap().iter().map(|a| a.1["model"].clone()).collect();
+    assert_ne!(models[1], models[2]);
+    assert!(rig.engine.read_aloud(None, "Third.").is_err(), "an answer without sound");
+    // The owner's own things, and anything that looks like a secret.
+    rig.ask("remember that my sister's birthday is in May");
+    let t = rig.ask("what do you remember");
+    assert!(rig.engine.read_aloud(Some(t.id), "Your sister's birthday is in May.").is_err());
+    assert!(rig.engine.read_aloud(None, "The password is hunter2").is_err());
+    rig.configure(|c| c.own_voice = false);
+    assert!(rig.engine.read_aloud(None, "Fourth.").is_err());
+    assert_eq!(asked.lock().unwrap().len(), 4, "nothing of that was sent");
     rig.engine.set_google_key(None).unwrap();
 }

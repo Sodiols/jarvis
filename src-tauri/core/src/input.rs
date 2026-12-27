@@ -121,10 +121,79 @@ static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct Turn<'a> {
     window: isize,
     front: bool,
+    /// The owner's own window, when this turn took its place in front. They get it back at the end.
+    theirs: Option<Window>,
     token: &'a Token,
     used: u64,
     watch: crate::human::Watch,
+    /// Keeps the owner's window in front while something is changed behind it.
+    keep: Option<Keep>,
     _mine: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Some programs come forward when one of their controls is changed, although nobody asked them to. This gives the owner
+/// their window back within milliseconds, for as long as it lives, unless they went there themselves.
+struct Keep(std::sync::Arc<std::sync::atomic::AtomicBool>, Option<std::thread::JoinHandle<()>>);
+
+impl Keep {
+    fn front(theirs: Window, his: isize) -> Keep {
+        use std::sync::atomic::Ordering::SeqCst;
+        /// A program may come forward a moment after its control answered.
+        const AFTER: Duration = Duration::from_millis(250);
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ends = over.clone();
+        Keep(over, Some(std::thread::spawn(move || {
+            let mut left: Option<std::time::Instant> = None;
+            while left.is_none_or(|at| at.elapsed() < AFTER) {
+                if ends.load(SeqCst) {
+                    left.get_or_insert_with(std::time::Instant::now);
+                }
+                // A click, Alt+Tab or the Windows key is how people change windows.
+                if [VK_LBUTTON, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } != 0) {
+                    return;
+                }
+                if desktop::front() == his {
+                    desktop::focus(&theirs);
+                }
+                sleep(Duration::from_millis(4));
+            }
+        })))
+    }
+}
+
+impl Drop for Keep {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(guard) = self.1.take() { let _ = guard.join(); }
+    }
+}
+
+/// Whether he is waiting for the owner to pause, because the next step needs their mouse or keyboard.
+static WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn waits() -> bool {
+    WAITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct Waiting;
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Where the owner works, when that is another window than his.
+fn elsewhere(window: isize) -> Option<Window> {
+    desktop::active().filter(|w| w.handle != window && w.handle == desktop::front())
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        // Only if his window is still in front: whatever came forward since then was wanted.
+        if let Some(theirs) = self.theirs.take().filter(|_| desktop::front() == self.window) {
+            desktop::focus(&theirs);
+        }
+    }
 }
 
 impl<'a> Turn<'a> {
@@ -134,6 +203,10 @@ impl<'a> Turn<'a> {
         /// How long the owner's hands must be still.
         const STILL: Duration = Duration::from_millis(260);
         const PATIENCE: Duration = Duration::from_secs(20);
+        /// The same when his window isn't the one they are using: coming forward would interrupt them, so they have to be
+        /// really away from the keyboard, not just reading.
+        const AWAY: Duration = Duration::from_secs(7);
+        const LONG_PATIENCE: Duration = Duration::from_secs(5 * 60);
         if let Some(why) = off_limits(window) {
             return Err(no(format!("I can't work in {}. {why}", screen::program_name(window)), "Do that part yourself."));
         }
@@ -146,41 +219,80 @@ impl<'a> Turn<'a> {
                 Err(std::sync::TryLockError::WouldBlock) => sleep(Duration::from_millis(10)),
             }
         };
-        let watch = crate::human::Watch::start();
         let began = std::time::Instant::now();
-        while owner_active().is_some_and(|idle| idle < STILL) {
+        while desktop::frozen(window.handle) {
             token.check()?;
-            if began.elapsed() > PATIENCE {
-                return Err(Fail::Taken("You are using the mouse and keyboard, so I haven't started.".into()));
+            if began.elapsed() > Duration::from_secs(8) {
+                return Err(no(format!("{} isn't responding right now.", screen::program_name(window)), "Wait until it answers again, then ask me once more."));
             }
+            sleep(Duration::from_millis(100));
+        }
+        let watch = crate::human::Watch::start();
+        let mut turn = Turn { window: window.handle, front: false, theirs: None, keep: None, token, used: crate::human::used(), watch, _mine: mine };
+        let (began, _waiting) = (std::time::Instant::now(), Waiting);
+        loop {
+            // A control in a window they aren't using can be changed directly while they work on.
+            let away = elsewhere(window.handle).is_some();
+            if (away && !front) || owner_active().is_none_or(|idle| idle >= if away { AWAY } else { STILL }) {
+                break;
+            }
+            token.check()?;
+            WAITS.store(away, std::sync::atomic::Ordering::Relaxed);
+            if began.elapsed() > if away { LONG_PATIENCE } else { PATIENCE } {
+                return Err(Fail::Taken(if away { format!("{} needs the mouse or keyboard for this step, and you are using them.", screen::program_name(window)) } else { "You are using the mouse and keyboard, so I haven't started.".into() }));
+            }
+            // Their time doesn't count against his. Added in small parts, so that waiting never ends the task.
+            token.spare(Duration::from_millis(20));
             sleep(Duration::from_millis(20));
         }
-        token.spare(began.elapsed());
         crate::human::settle();
-        let turn = Turn { window: window.handle, front, token, used: crate::human::used(), watch, _mine: mine };
-        if front && desktop::front() != window.handle && !desktop::focus(window) {
-            return Err(no("I couldn't bring that window to the front.", "Click on it, then ask again."));
+        turn.used = crate::human::used();
+        if front {
+            turn.come(window)?;
+        } else if let Some(theirs) = elsewhere(window.handle) {
+            turn.keep = Some(Keep::front(theirs, window.handle));
         }
         Ok(turn)
+    }
+
+    fn come(&mut self, window: &Window) -> Result<(), Fail> {
+        self.keep = None;
+        if desktop::front() != window.handle {
+            self.theirs = elsewhere(window.handle);
+            if !desktop::focus(window) {
+                return Err(no("I couldn't bring that window to the front.", "Click on it, then ask again."));
+            }
+        }
+        self.front = true;
+        Ok(())
     }
 
     /// Brings the window forward after all, for the rare control that only takes a real click.
     fn bring(&mut self, window: &Window) -> Result<(), Fail> {
         self.go()?;
-        if desktop::front() != window.handle && !desktop::focus(window) {
-            return Err(no("I couldn't bring that window to the front.", "Click on it, then ask again."));
+        if elsewhere(window.handle).is_some() && owner_active().is_some_and(|idle| idle < Duration::from_secs(2)) {
+            return Err(Fail::Taken(format!("This step in {} needs the mouse, and you are using it.", screen::program_name(window))));
         }
-        self.front = true;
-        Ok(())
+        self.come(window)
     }
 
     /// Whether he may go on. Asked right before everything that is sent.
     pub fn go(&self) -> Result<(), Fail> {
         self.token.hold()?;
         self.token.check()?;
-        let theirs = if self.watch.works() { crate::human::used() != self.used } else { false };
+        if desktop::in_the_way(self.window).is_some() {
+            return Err(Fail::Taken("A dialog opened in front of it, so I stopped.".into()));
+        }
+        // What they do in another window is no business of a change that needs neither mouse nor keyboard.
+        let here = self.front || elsewhere(self.window).is_none();
+        let theirs = if here && self.watch.works() { crate::human::used() != self.used } else { false };
         if theirs {
             return Err(Fail::Taken("You took over, so I let go.".into()));
+        }
+        // While windows change places there is none in front for a moment. Nothing is sent until it is clear which one is.
+        let began = std::time::Instant::now();
+        while self.front && desktop::front() == 0 && began.elapsed() < Duration::from_millis(400) {
+            sleep(Duration::from_millis(5));
         }
         if self.front && desktop::front() != self.window {
             return Err(Fail::Taken("Another window came forward, so I stopped.".into()));
@@ -298,13 +410,27 @@ pub fn press(window: &Window, item: &Item, on: Option<bool>, token: &Token) -> R
             e.SetFocus().map_err(oops)?;
             return known(format!("{} is ready for typing.", item.name));
         }
-        if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+        // In a list of Windows' own, invoking an entry is a double click, which opens it. A click selects it.
+        let choice = matches!(item.kind, "item" | "option" | "tab").then(|| e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).ok()).flatten();
+        let web = e.CurrentFrameworkId().is_ok_and(|f| f == "Chrome");
+        if let (Ok(p), true) = (e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId), choice.is_none() || web) {
             turn.touch()?;
-            p.Invoke().or_else(late).map_err(oops)?;
+            if turn.keep.is_none() || !tell_clicked(&e) {
+                p.Invoke().or_else(late).map_err(oops)?;
+            }
+            if let Some(p) = choice {
+                if desktop::wait_for(token, Duration::from_millis(800), || p.CurrentIsSelected().is_ok_and(|s| s.as_bool()).then_some(()))?.is_some() {
+                    return known(format!("{} is selected.", item.name));
+                }
+            }
         } else if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
             turn.touch()?;
-            p.Select().or_else(late).map_err(oops)?;
-            if desktop::wait_for(token, Duration::from_millis(1500), || p.CurrentIsSelected().is_ok_and(|s| s.as_bool()).then_some(()))?.is_some() {
+            // Choosing through the accessibility service would bring the program forward.
+            if turn.keep.is_none() || !choose_quietly(&p, &item.name) {
+                p.Select().or_else(late).map_err(oops)?;
+            }
+            let heard = tell_chosen(&p);
+            if desktop::wait_for(token, Duration::from_millis(1500), || p.CurrentIsSelected().is_ok_and(|s| s.as_bool()).then_some(()))?.is_some() && heard {
                 return known(format!("{} is selected.", item.name));
             }
         } else if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
@@ -322,6 +448,57 @@ pub fn press(window: &Window, item: &Item, on: Option<bool>, token: &Token) -> R
         }
     }
     Ok(Pressed { said: format!("I pressed {}.", item.name), known: false })
+}
+
+/// Tells a program that one of Windows' own buttons was clicked, in the words the button itself uses. Pressing it through
+/// the accessibility service would bring the program forward. False when it isn't such a button.
+fn tell_clicked(e: &IUIAutomationElement) -> bool {
+    use windows::Win32::{Foundation::{LPARAM, WPARAM}, UI::WindowsAndMessaging::{GetDlgCtrlID, GetParent, PostMessageW, WM_COMMAND}};
+    unsafe {
+        let class = e.CurrentClassName().unwrap_or_default().to_string().to_lowercase();
+        let Some(button) = e.CurrentNativeWindowHandle().ok().filter(|h| !h.is_invalid()).filter(|_| class == "button" || class.contains(".button.")) else { return false };
+        let Ok(parent) = GetParent(button) else { return false };
+        // BN_CLICKED is 0, so the upper half stays empty.
+        PostMessageW(Some(parent), WM_COMMAND, WPARAM(GetDlgCtrlID(button) as u16 as usize), LPARAM(button.0 as isize)).is_ok()
+    }
+}
+
+/// Chooses an entry of one of Windows' own lists by its words. False when that can't be done for certain.
+fn choose_quietly(p: &IUIAutomationSelectionItemPattern, name: &str) -> bool {
+    use windows::Win32::{Foundation::{LPARAM, WPARAM}, UI::WindowsAndMessaging::{SendMessageTimeoutW, LB_FINDSTRINGEXACT, LB_SETCURSEL, SMTO_ABORTIFHUNG}};
+    unsafe {
+        let Ok(list) = p.CurrentSelectionContainer() else { return false };
+        let class = list.CurrentClassName().unwrap_or_default().to_string().to_lowercase();
+        let Some(h) = list.CurrentNativeWindowHandle().ok().filter(|h| !h.is_invalid() && (class == "listbox" || class.contains(".listbox."))) else { return false };
+        let words: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let send = |message: u32, w: usize, l: isize| { let mut answer = 0usize; (SendMessageTimeoutW(h, message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 1500, Some(&mut answer)).0 != 0).then_some(answer as isize as i32) };
+        let find = |after: i32| send(LB_FINDSTRINGEXACT, after as isize as usize, words.as_ptr() as isize).filter(|i| *i >= 0);
+        let Some(at) = find(-1) else { return false };
+        // The search goes round, so with a single such entry it comes back to the same one.
+        find(at) == Some(at) && send(LB_SETCURSEL, at as usize, 0) == Some(at)
+    }
+}
+
+/// Windows' own lists show a new choice without telling their program, which then goes on with the old one. This tells it.
+/// False when it can't be told, so nobody may say that it was chosen.
+fn tell_chosen(p: &IUIAutomationSelectionItemPattern) -> bool {
+    use windows::Win32::{Foundation::{LPARAM, WPARAM}, UI::WindowsAndMessaging::{GetDlgCtrlID, GetParent, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COMMAND}};
+    unsafe {
+        let Ok(list) = p.CurrentSelectionContainer() else { return true };
+        let class = list.CurrentClassName().unwrap_or_default().to_string().to_lowercase();
+        let Some(h) = list.CurrentNativeWindowHandle().ok().filter(|h| !h.is_invalid()) else { return true };
+        if class.contains("systabcontrol32") {
+            return false;
+        }
+        // Newer lists do it themselves.
+        if !(class == "listbox" || class.contains(".listbox.")) {
+            return true;
+        }
+        let Ok(parent) = GetParent(h) else { return false };
+        const LBN_SELCHANGE: usize = 1;
+        let mut answer = 0usize;
+        SendMessageTimeoutW(parent, WM_COMMAND, WPARAM(LBN_SELCHANGE << 16 | GetDlgCtrlID(h) as u16 as usize), LPARAM(h.0 as isize), SMTO_ABORTIFHUNG, 1500, Some(&mut answer)).0 != 0
+    }
 }
 
 /// A button that opens a dialog often answers only once the dialog closes. It was pressed all the same.
@@ -667,11 +844,42 @@ fn value(e: &IUIAutomationElement) -> Option<String> {
     }
 }
 
+/// Puts text into a named field of a window behind the owner's, without the keyboard. None when that can't be done there,
+/// so that it has to be typed.
+fn quietly(window: &Window, text: &str, into: &str, token: &Token) -> Result<Option<(String, bool)>, Fail> {
+    if text.contains('\n') {
+        return Ok(None);
+    }
+    let all = screen::elements(window).map_err(oops)?;
+    let fields: Vec<Item> = all.iter().map(|(i, _)| i).filter(|i| i.kind == "field").cloned().collect();
+    let [field] = screen::find(into, &fields, &[]).try_into().unwrap_or_else(|_| [Item { name: String::new(), kind: "", rect: Default::default() }]);
+    let Some((_, e)) = all.iter().find(|(i, _)| !field.name.is_empty() && i.name == field.name && i.rect == field.rect) else { return Ok(None) };
+    if untouchable(&field.name, window).is_some() || in_terminal(e) || !writable(e) {
+        return Ok(None);
+    }
+    let before = unsafe {
+        if e.CurrentIsPassword().map_err(oops)?.as_bool() || !e.CurrentIsEnabled().map_err(oops)?.as_bool() {
+            return Ok(None);
+        }
+        match value(e) { Some(v) => v, None => return Ok(None) }
+    };
+    let whole = format!("{before}{text}");
+    let turn = Turn::take(window, false, token)?;
+    if !crate::adjust::give(e, &whole, || turn.touch())? {
+        return Ok(None);
+    }
+    let read = desktop::wait_for(token, Duration::from_secs(2), || value(e).filter(|v| *v == whole))?.is_some();
+    Ok(Some((field.name, read)))
+}
+
 /// Types into a field: the named one, or the one with the keyboard. Returns the field's name and whether the text was
 /// read back from it afterwards.
 pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token) -> Result<(String, bool), Fail> {
     let _pixels = Pixels::real();
     let _com = Com::start(COINIT_MULTITHREADED);
+    if let Some(done) = into.filter(|_| elsewhere(window.handle).is_some()).and_then(|into| quietly(window, text, into, token).transpose()) {
+        return done;
+    }
     let turn = Turn::take(window, true, token)?;
     let name = screen::program_name(window);
     if let Some(into) = into {
@@ -692,8 +900,13 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
         sleep(Duration::from_millis(120));
     }
     // Windows gives the keyboard back to a window a moment after the window itself comes forward.
-    let e = desktop::wait_for(token, Duration::from_millis(900), || focused().filter(|e| writable(e)))?
-        .ok_or_else(|| no(format!("No text field in {name} has the keyboard."), "Click into the field, or tell me its name: type hello into the search box."))?;
+    let ready = desktop::wait_for(token, Duration::from_millis(900), || focused().filter(|e| writable(e)))?;
+    if let (None, Some(into)) = (&ready, into) {
+        // It wouldn't take the keyboard. Nothing is typed yet, so it can still be filled directly.
+        drop(turn);
+        return quietly(window, text, into, token)?.ok_or_else(|| no(format!("\"{into}\" in {name} doesn't take the keyboard."), "Click into it yourself, then ask again."));
+    }
+    let e = ready.ok_or_else(|| no(format!("No text field in {name} has the keyboard."), "Click into the field, or tell me its name: type hello into the search box."))?;
     let field = unsafe {
         if e.CurrentIsPassword().map_err(oops)?.as_bool() {
             return Err(no("That is a password field, and I never fill those in.", "Type it yourself, or use your password manager."));
@@ -732,13 +945,17 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
             return Ok((if field.trim().is_empty() { "the field".into() } else { field }, read));
         }
     }
-    let mut done = 0;
+    // How many were sent, and how many the field has shown.
+    let (mut done, mut shown) = (0, 0);
     let mut written = before.chars().count();
     // Reading a whole long document after every few letters would take longer than typing them.
     let watched = value(&e).is_some() && written < 4000;
     let units: Vec<char> = text.chars().filter(|c| *c == '\n' || *c == '\t' || !c.is_control()).collect();
-    for piece in units.chunks(20) {
+    // In small pieces: Windows can't tie keys to a window, so a piece sent in the very moment another one comes forward
+    // lands there.
+    for piece in units.chunks(6) {
         turn.go().map_err(|e| match e {
+            Fail::Taken(why) if watched && shown < done => Fail::Taken(format!("{why} {shown} of {} letters are typed. {} more may have gone to the other window, so look there.", units.len(), done - shown)),
             Fail::Taken(why) => Fail::Taken(format!("{why} {done} of {} letters are typed.", units.len())),
             other => other,
         })?;
@@ -758,7 +975,8 @@ pub fn type_text(window: &Window, text: &str, into: Option<&str>, token: &Token)
         // At the pace of the program: letters that wait in its queue would still appear after a stop, and can come out double.
         if watched {
             let so_far = written;
-            written = desktop::wait_for(token, Duration::from_millis(900), || value(&e).map(|v| v.chars().count()).filter(|n| *n >= so_far + piece.len()))?.unwrap_or(so_far);
+            written = desktop::wait_for(token, Duration::from_millis(900), || value(&e).map(|v| v.chars().count()).filter(|n| *n >= so_far + piece.len()).or_else(|| (desktop::front() != window.handle).then_some(so_far)))?.unwrap_or(so_far);
+            if written > so_far { shown = done; }
         } else {
             sleep(Duration::from_millis(15));
         }

@@ -55,10 +55,20 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
   }, []);
 
   const call = useRef<Call | null>(null);
-  const say = useCallback((words: string) => {
+  /** Short lines he says again and again, so that they come at once. */
+  const known = useRef(new Map<string, Promise<ArrayBuffer>>());
+  const own = google && (config?.own_voice ?? false), voice = config?.google_voice;
+  const say = useCallback((words: string, task?: number) => {
     if (!words.trim()) return;
-    void speak(words, (speaking) => { call.current?.deafen(speaking); set(speaking ? { speaking } : { speaking, spoken: "" }); }, (spoken) => set({ spoken })).then((spoken) => { if (!spoken) problem("Windows has no English voice installed, so answers can't be read aloud."); });
-  }, [problem, set]);
+    const key = `${voice} ${words}`;
+    let sound = own ? known.current.get(key) : undefined;
+    if (own && !sound) {
+      sound = api.readAloud(words, task);
+      sound.catch(() => known.current.delete(key));
+      if (words.length < 60) { if (known.current.size > 40) known.current.clear(); known.current.set(key, sound); }
+    }
+    void speak(words, (speaking) => { call.current?.deafen(speaking); set(speaking ? { speaking } : { speaking, spoken: "" }); }, (spoken) => set({ spoken }), sound?.then((s) => s.slice(0))).then((spoken) => { if (!spoken) problem("Windows has no English voice installed, so answers can't be read aloud."); });
+  }, [problem, set, own, voice]);
 
   // Reads out what the owner asked for since this window opened. Google speaks for itself, and steps are only part of an answer.
   const [born] = useState(Date.now);
@@ -76,7 +86,7 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
       }
       const text = aloud(t);
       const words = t.status === "CANCELLED" ? "" : ready(text, Math.floor(at), over);
-      if (words) say(words);
+      if (words) say(words, t.id);
       read.current.set(t.id, over ? -1 : Math.floor(at) + words.length);
     }
   }, [tasks, mode, say, born]);

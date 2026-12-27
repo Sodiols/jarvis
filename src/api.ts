@@ -14,6 +14,9 @@ export interface Config {
   answer_mode: "both" | "speak" | "write";
   screen_to_google: boolean;
   screen_live: boolean;
+  own_voice: boolean;
+  careful_hearing: boolean;
+  my_words: string;
   pointer_speed: number;
   companion_place: string;
   companion_stays: boolean;
@@ -156,6 +159,7 @@ export const api = {
   setGoogleKey: (key: string | null) => invoke<Config>("set_google_key", { key }),
   liveStart: (events: Channel<any>) => invoke<void>("live_start", { events }),
   liveSound: (pcm: Uint8Array) => invoke<boolean>("live_sound", pcm),
+  readAloud: (text: string, task?: number) => invoke<ArrayBuffer>("read_aloud", { task: task ?? null, text }),
   voiceSample: (voice: string) => invoke<ArrayBuffer>("voice_sample", { voice }),
   knowledge: () => invoke<KnownFolder[]>("knowledge"),
   readKnowledge: () => invoke<{ new: number; same: number; gone: number; failed: number; copies: number }>("read_knowledge"),

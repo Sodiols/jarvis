@@ -7,6 +7,7 @@ use jarvis_core::{
     live::{End, Output},
     record,
     resources::Snapshot,
+    runs,
     store::{GoogleUse, Memory, Task, Todo},
     tools::{spoken_keys, Tool, TOOLS},
 };
@@ -16,7 +17,7 @@ mod startup;
 use serde::Serialize;
 use serde_json::json;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -250,6 +251,12 @@ fn voice_sample(app: State<App>, voice: String) -> Result<tauri::ipc::Response, 
     app.engine()?.voice_sample(&voice).map(tauri::ipc::Response::new)
 }
 
+/// Something he says, in his Google voice. Fails when Windows' voice should say it.
+#[tauri::command(async)]
+fn read_aloud(app: State<App>, task: Option<i64>, text: String) -> Result<tauri::ipc::Response, String> {
+    app.engine()?.read_aloud(task, &text).map(tauri::ipc::Response::new)
+}
+
 #[tauri::command(async)]
 fn warm(app: State<App>) -> Result<(), String> {
     app.engine()?.warm();
@@ -284,6 +291,7 @@ fn live_start(app: State<App>, events: Channel<InvokeResponseBody>) -> Result<()
             Output::Reconnecting => send(&events, json!({ "kind": "reconnecting" })),
             Output::Listening => send(&events, json!({ "kind": "listening" })),
             Output::Interrupted => send(&events, json!({ "kind": "interrupted" })),
+            Output::Over => send(&events, json!({ "kind": "over" })),
             Output::Instead(said) => send(&events, json!({ "kind": "instead", "text": said })),
             Output::Said { owner, jarvis } => send(&events, json!({ "kind": "said", "owner": owner, "jarvis": jarvis })),
         },
@@ -506,6 +514,13 @@ fn main() {
                 Some(dir) => PathBuf::from(dir),
                 None => app.path().app_data_dir()?,
             };
+            let _ = std::fs::create_dir_all(&folder);
+            runs::started(&folder);
+            let (usual, notes) = (std::panic::take_hook(), folder.clone());
+            std::panic::set_hook(Box::new(move |what| {
+                runs::note(&notes, &format!("something broke: {}", what.location().map(|l| l.to_string()).unwrap_or_default()));
+                usual(what);
+            }));
             let handle = app.handle().clone();
             let engine = Engine::open(&folder, Box::new(move |event| match event {
                 Event::Task(task) => {
@@ -590,6 +605,7 @@ fn main() {
                         // Finishes a recording and ends running work, so nothing is left half done.
                         if let Ok(engine) = handle.state::<App>().engine() {
                             engine.wind_down();
+                            runs::note(Path::new(&engine.folder()), "closed: Exit in the tray");
                         }
                         handle.exit(0)
                     }
@@ -632,9 +648,16 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             boot, submit, stop_now, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, live_text,
-            live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot, add_knowledge_folder, knowledge, read_knowledge, open_document, voice_sample,
+            live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot, add_knowledge_folder, knowledge, read_knowledge, open_document, voice_sample, read_aloud,
             companion_hold, panels::open_panel, panels::panel_info, panels::panel_fit, panels::panel_act, panels::panel_front, panels::panel_mirror, panels::panel_touch, panels::panel_picture, panels::panels, panels::panel_move, panels::panel_close, panels::hands_open, panels::hands_close, panels::hand_mouse
         ])
-        .run(tauri::generate_context!())
-        .expect("JARVIS could not start its window");
+        .build(tauri::generate_context!())
+        .expect("JARVIS could not start its window")
+        .run(|handle, event| {
+            if let (tauri::RunEvent::ExitRequested { code: None, .. }, Some(app)) = (event, handle.try_state::<App>()) {
+                if let Ok(engine) = app.engine() {
+                    runs::note(Path::new(&engine.folder()), "closed: every window was closed");
+                }
+            }
+        });
 }

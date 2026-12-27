@@ -18,6 +18,8 @@ Google (live.rs, google.rs) --> Reach ---->  2. intent.rs: fixed phrases -> one 
 | `core/src/truth.rs` | Compares an AI's words with what happened. Used for writing, speech and the history |
 | `core/src/adjust.rs` | Gives sliders, numbers and fields exact values, reads them back, and checks that nothing else moved |
 | `core/src/human.rs` | Notices the owner's own hands while JARVIS uses the mouse or keyboard |
+| `core/src/runs.rs` | When JARVIS started and why he ended |
+| `src/player.ts`, `barge.ts`, `speech.ts` | Playing his voice, noticing that somebody talks over him, reading lines aloud in one voice |
 | `core/src/tools.rs` | The complete list of abilities, each with risk, limits, verification and rollback |
 | `core/src/intent.rs` | Phrase rules and the secret detector |
 | `core/src/ai.rs` | Runs the offline AI and speech recognition, and turns its proposals into plans |
@@ -129,5 +131,16 @@ A task moves through `RUNNING -> VERIFYING -> COMPLETED`, or `AWAITING_APPROVAL`
 66. **One hand at a time.** `Turn` in `input.rs` is the only way to the mouse, keyboard and controls. It ends on a stop, a correction, another window in front, or the owner's own input, which is told apart by a mark on everything JARVIS sends (Raw Input, only while acting, never which key).
 67. **Fields are filled the way typing fills them, and then left.** Windows' accessibility service can show a new value that the program never heard of. The test editor's own log showed it.
 68. **The shared view is up to one picture a second**, only when the window changed, because that is what Google accepts. It isn't a video stream, and nothing calls it one.
+69. **An AI's request keeps the window it was made in** (`Pin` in `engine.rs`). Before, every action went to whatever was in front at that moment, so switching windows sent the rest of the work into the wrong one. It is chosen when the request is made or its first word is heard, not when an AI has thought about it. It follows what it opened itself, new windows of the same program, and dialogs.
+70. **Work goes on behind the owner's window without mouse or keyboard** where a program takes values, text and presses directly. Only a step that needs real keys or clicks waits, until the owner has been still for 7 seconds, and gives them their window back afterwards. Windows' accessibility service raises a program when it presses a button, so Windows' own buttons and lists are told directly (`tell_clicked`, `choose_quietly`), and `Keep` in `input.rs` gives the window back for all others. There is no second mouse pointer: Windows has one, and a hidden desktop can't show the owner's running programs.
+71. **A dialog is named, not mistaken for a missing button.** What it says and its buttons go to the owner or the AI, nothing behind it is touched, and a change of a value can go on with "continue".
+72. **A covered window is drawn by itself** (`PrintWindow`), so a picture of it never holds what lies on top of it.
+73. **One picture a second is Google's limit; the delay before it was ours.** The window is watched here up to 16 times a second, and a change is sent at once or as soon as the next picture is allowed. Where the owner is, and that a dialog opened, goes as words, which have no such limit.
+74. **Settings added after V7 live in `config.newer.json`.** V7 refuses a file with a setting it doesn't know and starts in observer mode. New settings go into the list `NEWER` in `config.rs`, then every version since V7 can take turns.
+75. **One voice.** What has to be word for word, such as a correction or a typed answer, is read by Google's speech service in the voice he talks with. Results from the owner's lists, notes, files and screen are read by Windows' voice instead, because reading them would send them away. So does everything when Google can't.
+76. **Looking something up doesn't stop the talk.** The five actions that only find something out run beside the conversation. Everything that changes something still makes him wait for the result, so that he can't announce it too early.
+77. **Interruption in two steps.** The first tenth of a second of a voice lowers his, three out of five end it. A cough only makes him quieter for a moment.
+78. **A checked answer comes out at `generationComplete`, not at `turnComplete`.** Google calls a turn complete only after the time it takes to play the answer, so waiting for that would have meant silence for as long as the sentence lasts.
+79. **`runs.log` says when he started and why he ended**, because the installed JARVIS was once gone and nothing could tell why.
 
 Not built, because nothing uses them yet: resuming a list of fixed steps after a restart.

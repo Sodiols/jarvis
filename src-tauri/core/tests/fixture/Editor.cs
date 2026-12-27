@@ -3,7 +3,7 @@
 // written to a log.
 using System; using System.Collections.Generic; using System.Drawing; using System.IO; using System.Threading; using System.Windows.Forms;
 public class Editor : Form {
-  static Dictionary<string, string> set = new Dictionary<string, string> { {"a", "Contrast"}, {"b", "Exposure"}, {"contrast", "30"}, {"exposure", "12"}, {"delay", "0"}, {"kind", "slider"}, {"ignore", "0"}, {"log", ""}, {"title", "JARVIS test editor"}, {"top", "20"}, {"left", "20"}, {"drawn", "0"}, {"low", "-50"} };
+  static Dictionary<string, string> set = new Dictionary<string, string> { {"a", "Contrast"}, {"b", "Exposure"}, {"contrast", "30"}, {"exposure", "12"}, {"delay", "0"}, {"kind", "slider"}, {"ignore", "0"}, {"log", ""}, {"title", "JARVIS test editor"}, {"top", "20"}, {"left", "20"}, {"drawn", "0"}, {"low", "-50"}, {"asks", "0"}, {"max", "0"}, {"busy", "0"} };
   [STAThread] public static void Main(string[] args) { foreach (var x in args) { int i = x.IndexOf('='); if (i > 0) set[x.Substring(0, i)] = x.Substring(i + 1); } Application.EnableVisualStyles(); Application.Run(new Editor()); }
   static int N(string k) { return int.Parse(set[k]); }
   int[][] clips; int clip; bool own; int ignore = N("ignore"); int drafts = 1;
@@ -42,10 +42,19 @@ public class Editor : Form {
     count = new Label { Text = "Drafts: 1", Location = new Point(420, 150), Width = 180 }; Controls.Add(count);
     var dup = new Button { Text = "Duplicate", Location = new Point(420, 175), Width = 120 }; dup.Click += (s, e) => { drafts++; count.Text = "Drafts: " + drafts; Log("duplicate"); }; Controls.Add(dup);
     saved = new Label { Text = "Not applied yet", Location = new Point(420, 240), Width = 200 }; Controls.Add(saved);
-    var apply = new Button { Text = "Apply", Location = new Point(420, 210), Width = 120 }; int skip = N("ignore"); apply.Click += (s, e) => { Log("apply"); if (skip-- > 0) return; saved.Text = "Changes applied"; }; Controls.Add(apply);
+    var apply = new Button { Text = "Apply", Location = new Point(420, 210), Width = 120 }; int skip = N("ignore"); apply.Click += (s, e) => { Log("apply"); if (set["asks"] == "1") { BeginInvoke((Action)Ask); return; } if (skip-- > 0) return; saved.Text = "Changes applied"; }; Controls.Add(apply);
     var loop = new CheckBox { Text = "Loop playback", Location = new Point(420, 270), Width = 180 }; loop.CheckedChanged += (s, e) => Log("loop=" + loop.Checked); Controls.Add(loop);
+    if (set["max"] == "1") WindowState = FormWindowState.Maximized;
+    if (set["busy"] == "1") { int step = 0; var t = new System.Windows.Forms.Timer { Interval = 50 }; t.Tick += (s, e) => { count.Text = "Drafts: " + step++; }; t.Start(); }
     Shown += (s, e) => Log("ready");
     new Thread(() => { string l; while ((l = Console.In.ReadLine()) != null) { var o = l.Split(' '); try { BeginInvoke((Action)(() => Order(o))); } catch { return; } } }) { IsBackground = true }.Start();
+  }
+  Form asking;
+  void Ask() {
+    asking = new Form { Text = "Unsaved changes", ClientSize = new Size(320, 120), StartPosition = FormStartPosition.CenterParent };
+    asking.Controls.Add(new Label { Text = "Keep the changes to Clip 1?", Location = new Point(20, 20), Width = 280 });
+    int x = 20; foreach (var name in new[] { "Keep changes", "Go back" }) { var n = name; var b = new Button { Text = n, Location = new Point(x, 70), Width = 120, DialogResult = DialogResult.OK }; b.Click += (s, e) => Log("answered " + n); asking.Controls.Add(b); x += 130; }
+    asking.ShowDialog(this); asking = null; Log("dialog gone");
   }
   void Order(string[] o) {
     if (o[0] == "clip") list.SelectedIndex = int.Parse(o[1]);
@@ -55,6 +64,10 @@ public class Editor : Form {
     if (o[0] == "off") { ca.Enabled = false; }
     if (o[0] == "gone") { Controls.Remove(ca); }
     if (o[0] == "dialog") { var d = new Form { Text = "Unsaved changes", ClientSize = new Size(300, 120), StartPosition = FormStartPosition.CenterParent }; d.Controls.Add(new Label { Text = "Please wait for the export", Location = new Point(20, 20), Width = 250 }); d.Show(this); }
+    if (o[0] == "modal") { Log("ordered " + string.Join(" ", o)); Ask(); return; }
+    if (o[0] == "answer" && asking != null) asking.DialogResult = DialogResult.Cancel;
+    if (o[0] == "hang") { Log("ordered " + string.Join(" ", o)); Thread.Sleep(int.Parse(o[1])); return; }
+    if (o[0] == "front") Activate();
     Log("ordered " + string.Join(" ", o));
   }
 }

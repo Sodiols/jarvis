@@ -12,7 +12,7 @@ const exe = resolve(process.env.JARVIS_EXE ?? "src-tauri/target/release/jarvis.e
 const shots = process.argv[2];
 const dir = mkdtempSync(join(tmpdir(), "jarvis-e2e-"));
 // Quiet until the test of reading aloud.
-writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: true }));
+writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: true, own_voice: false }));
 const files = join(dir, "files");
 for (let i = 0; i < 40; i++) {
   mkdirSync(join(files, `d${i}`), { recursive: true });
@@ -354,7 +354,7 @@ try {
   assert.equal(google.asked, `/live?key=${KEY}`);
   assert.match(setup.setup.systemInstruction.parts[0].text.split("\n")[0], /a developer who makes videos/);
   assert(!JSON.stringify(setup).includes("I publish on Fridays"), "a memory was sent without being asked for");
-  assert.deepEqual(setup.setup.inputAudioTranscription.languageCodes, ["en-US"], "the transcript must be English");
+  assert.deepEqual(setup.setup.inputAudioTranscription.languageCodes, ["en-IN", "en-US"], "the transcript must be English");
   google.send({ setupComplete: {} });
   await until("listening", async () => (await ui.label()) === "Listening");
   assert(await ui.has("Your voice is going to Google"));
@@ -365,7 +365,7 @@ try {
   assert(did.toolResponse.functionResponses[0].response.result.startsWith("Done. Added."));
   const tone = Buffer.alloc(24000 * 2 * 4);
   for (let i = 0; i < tone.length / 2; i++) tone.writeInt16LE(Math.sin(i / 12) * 6000, i * 2);
-  google.send({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: tone.toString("base64") } }] }, outputTranscription: { text: "Flour it is. Planning a cake, are we?" } } });
+  google.send({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: tone.toString("base64") } }] }, outputTranscription: { text: "Flour it is. Planning a cake, are we?" }, generationComplete: true } });
   await until("him to speak", async () => (await ui.label()) === "Speaking");
   await until("his words", () => ui.js(`document.querySelector('[data-testid=captions]').innerText.includes('Flour it is')`));
   await sleep(500);

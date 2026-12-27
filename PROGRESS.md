@@ -2,7 +2,18 @@
 
 Last updated 2026-12-27.
 
-## V8 (committed on `jarvis-v7`, not pushed)
+## V8.1 (on master)
+
+Brief: reliability, live sight, one natural voice, work beside the owner, better understanding.
+
+- **Works beside the owner:** an AI's request keeps its window, goes on behind the owner's, and only takes the front when it needs keys or clicks and they have paused.
+- **Dialogs, freezes, failures** are named, with what appeared instead. A running job can be changed.
+- **Sight** follows a change in 0.12 s. The limit of one picture a second is Google's, for all its live models.
+- **Voice:** one voice for talking and reading, he stops within a quarter of a second, talks while he looks something up, and knows the owner's own words.
+- **V7 and V8.1 can take turns** on the same data. `runs.log` tells why he ended.
+- Only the owner can settle: [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md). What a better AI would cost: [MODELS.md](MODELS.md). Results: [TEST_RESULTS.md](TEST_RESULTS.md). Open: [KNOWN_ISSUES.md](KNOWN_ISSUES.md). Reasons: [ARCHITECTURE.md](ARCHITECTURE.md), 69 to 79.
+
+## V8 (on master)
 
 Brief: results the owner can trust, one session for voice, typing and jobs, sight while acting, speed, a natural desktop feel.
 

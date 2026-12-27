@@ -1,5 +1,81 @@
 # Test results
 
+## V8.1, 2026-12-27 in the evening
+
+**Window**: a real window made for testing, on a desktop nobody sees. **App**: the release build on such a desktop. **Pretend**: a stand-in for Google on this PC. **Real screen**: the owner's desktop while nobody used it. Nothing here used the real Google, the owner's voice, or CapCut.
+
+### What was asked for
+
+| Asked for | Result | How |
+|---|---|---|
+| The whole old app test, `npm run test:app` | All passed, for the first time since V7, with this PC's own speech recognition and AI | Real screen |
+| A dialog in the way | Named with its words and buttons, nothing touched behind it, and "continue" goes on afterwards. The same when a press opens one | Window, pretend |
+| Talked over | Silent after 0.19 to 0.42 s in 12 of 16 tries. The other four, always the first in a conversation, took about 1 s | App, a computer voice in a pretend microphone |
+| Switching windows in the middle, or right after asking | All actions landed in the first window; the other one was not touched and stayed in front | Window, real screen, pretend |
+| Recovery | A frozen program is waited for and then named. After a failure he hears what appeared instead. A refused screenshot is replaced by the window drawing itself | Window |
+| A job changed while it runs | The next step already knew, and what was thought up before did not happen. In V8 no words could reach a running job | Pretend |
+| V7 and V8.1 on the same data | Took turns three times with V7's own program: rights, settings and to-dos kept, no observer mode | App |
+| Why the installed JARVIS was gone | It was closed in the ordinary way on 2026-12-27 at 16:03:40, four minutes after its settings were changed. Its browser part noted a clean exit, Windows noted no crash, and no test was running then | Logs |
+| From a change in the window to the picture at Google | Median 0.12 s, slowest 0.16 s, 12 changes. Never more than one a second. V8 only looked once a second | Window, pretend |
+| Processor for that, full-size window | 4% of one core more when nothing moves, 16% more when something always does | App |
+| Talking while he looks something up | The next answer is heard at once; the result comes when nobody speaks | Pretend |
+| One voice | Typed answers and corrections go to Google's voice word for word, private results and a used up allowance to Windows' voice | App, pretend |
+| Work in a covered web page | Text, a button and a box in Edge, completely covered, and its picture could be read | Window |
+| New wordings | 60 new sentences, then 60 more. The first batch found two wrong actions, the second three; all fixed, and 73 of the sentences are now a test | Core |
+
+### Found on the way
+
+- **He would have been silent for as long as his own sentence.** V8 held a checked answer back until Google calls the turn complete, and with the real Google that comes only after the time it takes to play it. The old app test noticed.
+- The four faults the real screen showed, below.
+- "Lower it by ten", "no, five" set the value to 5 instead of five down.
+- Google was told "found one match", and never which file.
+
+### Suites
+
+| What | Result |
+|---|---|
+| Interface | 32 of 32, no type errors |
+| Core | 59 library, 28 engine, 15 trust, 2 for new wordings |
+| `desk.sh editor` | 29 of 29. Three failed once while the PC was overloaded. Two of those led to real fixes, one was a test window that took over 15 seconds to open |
+| Random corrections | 30 of 30 right, 0 doubled, 0 false successes, 0 sent after a stop |
+| `tests/v8.sh`, also with `voice`, `turns` and `loop` | Passed |
+| `tests/v7.e2e.mjs`, parts 1, 2, 3, 5, 6, 7, 9, 10 | Passed |
+| Offline AI's exam | 27 of 30 known requests and 16 of 20 new ones, no false claims. V8 had 28 of 30: it differs from run to run |
+| Offline listening with the owner's words | "Dhanmondi" and "Supabase" are heard right; before they came out as "Indenmini" and "Superbase". One computer voice, no Bangladeshi accent. 2 s, or 5 s with the larger model |
+
+### On the real screen
+
+Run in quiet minutes, only in windows made for it. **All six pass on the final code**: the highlight on both monitors, a painted number (30, 20, 25), the shared view, telling the owner's hands from his, and these two:
+
+| What | Result |
+|---|---|
+| A simulated owner types for 8 seconds in one window while he changes a value, fills a title, presses a button, ticks a box and chooses in a list in another | Not a letter lost, their window never lost the front. The one step that needs a key came 7.1 s after their last key, and gave them their window back |
+| Another window comes forward while he types with keys | 12 of 12: no letter in the wrong window. In 4 of them he warned of up to 6 that might have gone there; none had |
+
+It took several rounds to get there, and each found something no hidden desktop had shown:
+
+- **Asked, then switched windows at once: he worked in the new one.** The window was chosen when Google had answered, and later still a moment too late. It is chosen now in the instant the request is accepted, and in a conversation at its first words.
+- **About 20 letters landed in the other window**, in one of three switches. A change of the same day had made him go on during the moment in which Windows names no front window. He waits now until it is clear, and sends 6 letters at a time instead of 20.
+- **Pressing a button behind the owner's window pulled the program to the front.** Windows' accessibility service does that. Windows' own buttons and lists are now told directly, and for the others a guard gives the window back within milliseconds.
+- **"Clip 2 is selected" was shown, but the program had never heard of it**, a false success. Old lists don't tell their program, so he does.
+
+**`npm run test:app`, the complete old app test: all passed**, with recording the screen. Its check of the keys Ctrl+Alt+J and H was left out by the test itself.
+
+### How far from Skydive
+
+What Skydive does comes from public pages, not from trying it.
+
+| | Skydive on Windows | JARVIS V8.1 |
+|---|---|---|
+| Works while you use another window | No, it takes over the screen | Yes, for values, text, buttons and boxes. No, for keys, dragging and painted programs |
+| Own pointer | Yes | No, he uses yours, and only while you don't |
+| Correcting in the middle, by voice or typing | Yes | Yes |
+| Moving the mouse takes over | Yes | Yes |
+| Says what he couldn't confirm | Not documented | Yes |
+| Seeing | Not documented | One picture a second at most, 0.12 s after a change |
+| Understanding pictures and planning | OpenAI's newest models | Google's free `gemini-helium`, never measured here |
+| Proven in real programs | In use by many people | **Not at all.** This is the largest gap |
+
 ## V8, 2026-12-27
 
 Every line says how it was tried. **Window** is a real window made for testing, with its own log of what really took effect, on a desktop nobody sees. **App** is the release build on such a desktop. **Pretend** means a stand-in for Google or YouTube on this PC. Nothing here was tried with the real Google, the owner's voice, or CapCut.

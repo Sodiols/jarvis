@@ -176,6 +176,21 @@ fn oops(e: windows::core::Error) -> Fail {
     Fail::Error(format!("I couldn't read the screen: {}", e.message()), "Try again, or bring the window to the front.".into())
 }
 
+/// A window as it is drawn, even behind others, so nothing of another program can be in the picture. It moves nothing and
+/// needs no hiding. None when the program doesn't draw itself this way.
+fn print(window: &Window, place: &RECT) -> Option<Canvas> {
+    use windows::Win32::{Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS}, UI::WindowsAndMessaging::GetWindowRect};
+    let mut whole = RECT::default();
+    unsafe { GetWindowRect(HWND(window.handle as *mut _), &mut whole) }.ok()?;
+    let all = Canvas::new(whole.right - whole.left, whole.bottom - whole.top).ok()?;
+    // 2 asks for everything the window shows, also what the graphics card draws.
+    unsafe { PrintWindow(HWND(window.handle as *mut _), all.dc, PRINT_WINDOW_FLAGS(2)) }.as_bool().then_some(())?;
+    let part = all.part(RECT { left: place.left - whole.left, top: place.top - whole.top, right: place.right - whole.left, bottom: place.bottom - whole.top }).ok()?;
+    let first = part.pixels().get(..3)?;
+    // One single colour is a window that wouldn't draw itself.
+    part.pixels().chunks_exact(4).step_by(37).any(|p| (0..3).any(|c| p[c].abs_diff(first[c]) > 6)).then_some(part)
+}
+
 /// Reads the window the owner is working in.
 pub fn read(token: &Token) -> Result<Seen, Fail> {
     let window = desktop::active().ok_or_else(|| Fail::Error("There is no window to look at.".into(), "Open the one you mean and ask again.".into()))?;
@@ -186,10 +201,21 @@ pub fn look_at(window: Window, token: &Token) -> Result<Seen, Fail> {
     let _pixels = Pixels::real();
     let _com = Com::start(COINIT_MULTITHREADED);
     let place = desktop::place(window.handle).ok_or_else(|| Fail::Error("That window can't be seen right now.".into(), "Bring it to the front and ask again.".into()))?;
-    let picture = Canvas::new(place.right - place.left, place.bottom - place.top)?;
-    let blind = {
+    let front = desktop::front() == window.handle || desktop::active().is_some_and(|w| w.handle == window.handle);
+    // Behind another window the screen shows that one, so there the program is asked to draw itself.
+    let (picture, blind) = if front {
+        let picture = Canvas::new(place.right - place.left, place.bottom - place.top)?;
         let _hidden = Hidden::now();
-        picture.grab(place.left, place.top).err()
+        match picture.grab(place.left, place.top) {
+            Ok(()) => (picture, None),
+            // Windows refuses the screen at times, such as while it is locked. The program can still draw itself.
+            Err(why) => print(&window, &place).map_or((picture, Some(why)), |own| (own, None)),
+        }
+    } else {
+        match print(&window, &place) {
+            Some(picture) => (picture, None),
+            None => (Canvas::new(1, 1)?, Some("I can't see that window while another one covers it.".to_string())),
+        }
     };
     token.check()?;
     let lines = if blind.is_some() { vec![] } else { text_in(&picture, place).map_err(oops)? };
@@ -201,7 +227,7 @@ pub fn look_at(window: Window, token: &Token) -> Result<Seen, Fail> {
         return Err(why.clone().into());
     }
     let selected = selected(&window).unwrap_or_default();
-    let pointer = pointer().filter(|p| holds(&place, *p));
+    let pointer = pointer().filter(|p| front && holds(&place, *p));
     Ok(Seen { window, place, controls, lines, pointer, selected, picture: blind.is_none().then_some(picture) })
 }
 
@@ -261,10 +287,32 @@ pub fn changed(a: &Canvas, b: &Canvas) -> f64 {
     differ as f64 / all.max(1) as f64
 }
 
+/// Whether anything worth showing is different, down to a slider that moved by a pixel. A blinking cursor isn't: it is a
+/// line no wider than three pixels.
+fn differs(a: &Canvas, b: &Canvas) -> bool {
+    if (a.width, a.height) != (b.width, b.height) {
+        return true;
+    }
+    let (wide, mut left, mut right) = (a.width as usize * 4, usize::MAX, 0);
+    // Whole rows are compared first, which takes next to nothing while nothing changes.
+    for (p, q) in a.pixels().chunks_exact(wide).zip(b.pixels().chunks_exact(wide)).filter(|(p, q)| p != q) {
+        for (x, _) in p.chunks_exact(4).zip(q.chunks_exact(4)).enumerate().filter(|(_, (p, q))| (0..3).any(|c| p[c].abs_diff(q[c]) > 24)) {
+            (left, right) = (left.min(x), right.max(x));
+        }
+        if left != usize::MAX && right - left > 3 {
+            return true;
+        }
+    }
+    false
+}
+
 /// A picture of a window as it is now, without JARVIS in it.
 pub fn picture_of(window: &Window) -> Result<Canvas, String> {
     let _pixels = Pixels::real();
     let place = desktop::place(window.handle).ok_or("That window can't be seen right now.")?;
+    if desktop::active().is_none_or(|w| w.handle != window.handle) {
+        return print(window, &place).ok_or_else(|| "That window can't be seen while another one covers it.".into());
+    }
     let picture = Canvas::new(place.right - place.left, place.bottom - place.top)?;
     let _hidden = Hidden::now();
     picture.grab(place.left, place.top)?;
@@ -303,23 +351,55 @@ pub enum Glimpse {
     New(Vec<u8>),
 }
 
-/// Looks at a window again and compares it with the last picture, which it replaces. The picture stays in memory.
-pub fn glimpse(window: &Window, last: &mut Option<(isize, Canvas)>) -> Result<Glimpse, String> {
-    let mut hidden = 0;
-    // What a program hides from pictures isn't read out in another way either.
-    if crate::input::off_limits(window).is_some() || (unsafe { GetWindowDisplayAffinity(HWND(window.handle as *mut _), &mut hidden) }.is_ok() && hidden != WDA_NONE.0) {
-        *last = None;
-        return Ok(Glimpse::Private);
+/// Keeps an eye on a window, many times a second. Only looking costs a few milliseconds; reading and packing a picture is
+/// left for when it is really shown. Pictures stay in memory, and only the newest is kept.
+#[derive(Default)]
+pub struct View {
+    now: Option<(Window, Canvas)>,
+    /// Something changed that hasn't been shown yet, and since when.
+    news: Option<std::time::Instant>,
+    /// When the window last changed.
+    moved: Option<std::time::Instant>,
+}
+
+impl View {
+    /// Looks again. Returns whether something has changed that nobody was shown yet.
+    pub fn look(&mut self, window: &Window) -> Result<bool, String> {
+        let mut hidden = 0;
+        // What a program hides from pictures isn't read out in another way either.
+        if crate::input::off_limits(window).is_some() || looks_secret(&window.title) || (unsafe { GetWindowDisplayAffinity(HWND(window.handle as *mut _), &mut hidden) }.is_ok() && hidden != WDA_NONE.0) {
+            *self = View::default();
+            return Ok(false);
+        }
+        let now = {
+            let _pixels = Pixels::real();
+            // The window draws itself, so JARVIS's own panels in front of it neither show nor have to be hidden.
+            desktop::place(window.handle).filter(|_| !window.minimized).and_then(|p| print(window, &p)).map_or_else(|| picture_of(window), Ok)?
+        };
+        if self.now.as_ref().is_none_or(|(w, old)| w.handle != window.handle || differs(old, &now)) {
+            let at = std::time::Instant::now();
+            self.moved = Some(at);
+            self.news.get_or_insert(at);
+        }
+        self.now = Some((window.clone(), now));
+        Ok(self.news.is_some())
     }
-    let now = picture_of(window)?;
-    if last.as_ref().is_some_and(|(handle, old)| *handle == window.handle && changed(old, &now) < 0.0015) {
-        return Ok(Glimpse::Same);
+
+    /// The newest picture, if it may be shown, and how long its change has waited.
+    pub fn show(&mut self) -> Result<Glimpse, String> {
+        let (Some((window, now)), Some(_)) = (self.now.as_ref(), self.news.take()) else { return Ok(Glimpse::Same) };
+        let place = desktop::place(window.handle).unwrap_or_default();
+        if text_in(now, place).map_err(|e| e.message())?.iter().any(|l| looks_secret(&l.name)) {
+            return Ok(Glimpse::Private);
+        }
+        jpeg(now).map(Glimpse::New).map_err(|e| e.message())
     }
-    let place = desktop::place(window.handle).unwrap_or_default();
-    let secret = looks_secret(&window.title) || text_in(&now, place).map_err(|e| e.message())?.iter().any(|l| looks_secret(&l.name));
-    let picture = if secret { None } else { Some(jpeg(&now).map_err(|e| e.message())?) };
-    *last = Some((window.handle, now));
-    Ok(picture.map_or(Glimpse::Private, Glimpse::New))
+
+    /// How long until the next look: often while things move, seldom while nothing does.
+    pub fn pause(&self) -> std::time::Duration {
+        let still = self.moved.map_or(std::time::Duration::MAX, |at| at.elapsed());
+        std::time::Duration::from_millis(match still.as_millis() { 0..2000 => 60, 2000..8000 => 120, _ => 250 })
+    }
 }
 
 /// The text in a picture, line by line, by Windows' own recogniser.
@@ -419,12 +499,18 @@ pub fn shows(window: &Window, words: &str) -> bool {
 /// The named controls a window shows. Reads names only, never what was typed into a field.
 pub fn controls(window: &Window) -> windows::core::Result<Vec<Item>> {
     let _com = Com::start(COINIT_MULTITHREADED);
-    Ok(walk(window, AutomationElementMode_None)?.into_iter().map(|(item, _)| item).collect())
+    Ok(patiently(|| walk(window, AutomationElementMode_None))?.into_iter().map(|(item, _)| item).collect())
 }
 
 /// The same with a way to act on each one. The caller keeps COM ready for as long as it uses them.
 pub fn elements(window: &Window) -> windows::core::Result<Vec<(Item, IUIAutomationElement)>> {
-    walk(window, AutomationElementMode_Full)
+    patiently(|| walk(window, AutomationElementMode_Full))
+}
+
+/// Looks a second time when a busy program took too long to describe itself. Looking changes nothing, so that is safe.
+fn patiently<T>(look: impl Fn() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    const UIA_E_TIMEOUT: i32 = 0x8013_1505_u32 as i32;
+    look().or_else(|e| if e.code().0 == UIA_E_TIMEOUT { look() } else { Err(e) })
 }
 
 /// Browser windows that were asked for their page and never described one, so they aren't waited for again.
@@ -676,6 +762,18 @@ mod tests {
         let mut secret = seen(Some(POINT { x: -400, y: 400 }));
         secret.lines.push(Item { name: "my password is hunter2".into(), kind: "", rect: RECT::default() });
         assert!(secret.pictures().is_empty(), "a picture with a secret in it goes nowhere");
+    }
+
+    #[test]
+    fn a_small_change_counts_and_a_blinking_cursor_does_not() {
+        let (a, b) = (Canvas::new(200, 100).unwrap(), Canvas::new(200, 100).unwrap());
+        let paint = |c: &Canvas, x: i32, y: i32| unsafe { std::ptr::copy_nonoverlapping([255u8; 4].as_ptr(), c.bits().add(((y * c.width + x) * 4) as usize), 4) };
+        assert!(!differs(&a, &b));
+        for y in 20..40 { paint(&b, 50, y); paint(&b, 51, y); }
+        assert!(!differs(&a, &b), "a cursor");
+        for x in 120..126 { paint(&b, x, 70); }
+        assert!(differs(&a, &b), "a slider that moved a little");
+        assert!(differs(&a, &Canvas::new(201, 100).unwrap()));
     }
 
     #[test]

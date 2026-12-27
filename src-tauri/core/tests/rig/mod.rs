@@ -171,6 +171,7 @@ pub fn talk(rig: &Rig) -> (Google, mpsc::Receiver<String>) {
             Output::Interrupted => "interrupted".into(),
             Output::Said { owner, jarvis } => format!("{owner} | {jarvis}"),
             Output::Instead(said) => format!("instead {said}"),
+            Output::Over => "over".into(),
         });
     };
     rig.engine.go_live(show, |_| ()).unwrap();

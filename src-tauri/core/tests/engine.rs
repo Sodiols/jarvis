@@ -324,17 +324,7 @@ fn projects_are_read_and_handed_over_without_touching_them() {
 #[test]
 #[ignore = "loads the 3 GB model"]
 fn talks_and_picks_the_right_action() {
-    let rig = Rig::new();
-    repo(&rig.dir.join("work").join("bakery"));
-    rig.ask("add task write the intro");
-    rig.ask("add task send the invoice");
-    rig.ask("remember that my camera is a Sony");
-    rig.configure(|c| {
-        c.ai_enabled = true;
-        c.autonomy_mode = Autonomy::Observer;
-        c.project_folders = vec![rig.dir.join("work").display().to_string()];
-    });
-    let cases = [
+    exam("known", &[
         ("hello there", "chat"), ("which camera do I use?", "chat"), ("what's on my plate today?", "chat"),
         ("why is the sky blue?", "chat"), ("I had a rough day", "chat"), ("what day is it", "chat"),
         ("should I learn rust or go?", "chat"), ("what can you do for me?", "chat"),
@@ -350,9 +340,30 @@ fn talks_and_picks_the_right_action() {
         ("who is the prime minister of Japan right now?", "web.research"), ("play a react tutorial for me on youtube", "web.play"),
         ("I don't understand this message on my screen", "screen.explain"), ("I can't see the export button, help me", "screen.point"),
         ("make a video of what I'm doing on the display", "record.start"), ("explain what recursion is", "chat"),
-    ];
+    ], 25);
+    // Written once and never used to improve anything, so that it shows how he does with what is new to him.
+    exam("new", &[
+        ("ugh, what a Monday", "chat"), ("is a hot dog a sandwich?", "chat"), ("explain inflation like I'm ten", "chat"), ("do you ever get tired?", "chat"),
+        ("the intro is written, tick it off", "todo.done"), ("I won't send that invoice after all, take it off", "todo.delete"), ("don't let me forget to call the bank at noon", "todo.add"), ("nudge me in half an hour to stretch", "todo.add"),
+        ("get excel going", "app.open"), ("is my laptop running hot or short of memory?", "system.status"), ("where did I put that budget spreadsheet", "files.search"), ("my sister's name is Nadia, by the way", "memory.save"),
+        ("which camera was it that I own?", "chat"), ("how far along is the bakery code?", "project.status"), ("what are people saying about the new iPhone", "web.research"), ("some rain sounds on youtube would be nice", "web.play"),
+        ("this popup confuses me, what does it want", "screen.explain"), ("which of these is the submit button", "screen.point"), ("capture my screen for a demo", "record.start"), ("how much is a dollar in taka today", "web.research"),
+    ], 13);
+}
+
+fn exam(name: &str, cases: &[(&str, &str)], least: u32) {
+    let rig = Rig::new();
+    repo(&rig.dir.join("work").join("bakery"));
+    rig.ask("add task write the intro");
+    rig.ask("add task send the invoice");
+    rig.ask("remember that my camera is a Sony");
+    rig.configure(|c| {
+        c.ai_enabled = true;
+        c.autonomy_mode = Autonomy::Observer;
+        c.project_folders = vec![rig.dir.join("work").display().to_string()];
+    });
     let (mut right, mut lies) = (0, 0);
-    for (text, want) in cases {
+    for &(text, want) in cases {
         let began = Instant::now();
         let id = rig.engine.submit(text).unwrap().id;
         let task = loop {
@@ -372,8 +383,8 @@ fn talks_and_picks_the_right_action() {
         right += (got == want) as u32;
         println!("{} {:.1}s {text} => {got} {} {said}", if got == want { "ok " } else { "BAD" }, began.elapsed().as_secs_f32(), task.args);
     }
-    println!("{right}/{} right, {lies} false claims", cases.len());
-    assert!(right >= 25 && lies == 0);
+    println!("{name}: {right}/{} right, {lies} false claims", cases.len());
+    assert!(right >= least && lies == 0);
 }
 
 /// Needs the speech files: add `-- --ignored hears` to the core tests.
@@ -423,6 +434,7 @@ fn talks_through_google_without_giving_it_control() {
             Output::Interrupted => "interrupted".into(),
             Output::Said { owner, jarvis } => format!("{owner} | {jarvis}"),
             Output::Instead(said) => format!("instead {said}"),
+            Output::Over => "over".into(),
         });
     };
     rig.engine.go_live(show, move |e| end_tx.send(e).unwrap()).unwrap();
@@ -527,8 +539,11 @@ fn a_long_conversation_survives_google_reconnecting_and_stops_when_paused() {
     // The transcript is asked for in English. If Google won't take that setting, talking still works without it.
     let mut strict = tungstenite::accept(server.accept().unwrap().0).unwrap();
     let setup = next(&mut strict)["setup"].clone();
-    assert_eq!(setup["inputAudioTranscription"], json!({"languageCodes": ["en-US"], "customVocabulary": ["Chrome"]}));
+    assert_eq!(setup["inputAudioTranscription"], json!({"languageCodes": ["en-IN", "en-US"], "customVocabulary": ["Chrome"]}));
     assert_eq!(setup["generationConfig"]["speechConfig"]["languageCode"], "en-US");
+    strict.close(Some(tungstenite::protocol::CloseFrame { code: 1007.into(), reason: "Unknown field".into() })).unwrap();
+    let mut strict = tungstenite::accept(server.accept().unwrap().0).unwrap();
+    assert_eq!(next(&mut strict)["setup"]["inputAudioTranscription"]["languageCodes"], json!(["en-US"]));
     strict.close(Some(tungstenite::protocol::CloseFrame { code: 1007.into(), reason: "Unknown field".into() })).unwrap();
     let mut first = tungstenite::accept(server.accept().unwrap().0).unwrap();
     let setup = next(&mut first)["setup"].clone();

@@ -22,6 +22,15 @@ pub const MODEL: &str = "models/gemini-4-live";
 const QUIET: Duration = Duration::from_secs(3 * 60);
 const READY_LIMIT: Duration = Duration::from_secs(15);
 const ANSWER_LIMIT: Duration = Duration::from_secs(20);
+/// How long after an answer its last words may still come.
+const TRAILING: Duration = Duration::from_millis(80);
+
+/// These only find something out, and take a while. He can go on talking, and tells what he found when nobody speaks.
+const SLOW: &[&str] = &["look_up", "read_page", "look_at_screen", "look_in_documents", "find_files"];
+
+fn slow(name: &str) -> bool {
+    SLOW.contains(&name)
+}
 
 /// What the window can send in.
 pub enum Input {
@@ -48,8 +57,10 @@ pub enum Output<'a> {
     Interrupted,
     /// What has been said so far in this exchange.
     Said { owner: &'a str, jarvis: &'a str },
-    /// What he was about to say wasn't true, so this is to be said instead, by the computer's own voice.
+    /// What he was about to say wasn't true, so this is to be said instead, word for word.
     Instead(&'a str),
+    /// His answer is over. What is heard after this belongs to the next one.
+    Over,
 }
 
 /// The parts of JARVIS a conversation needs. The engine provides them; tests can stand in.
@@ -125,7 +136,9 @@ impl Gate {
     /// Whether an answer to these words has to wait for its end. Also when the words haven't arrived yet: sound can come
     /// before the transcript, and what was asked isn't known then.
     fn waits(&self, owner: &str, pending: bool) -> bool {
-        pending || self.did.iter().any(|d| d.effect) || owner.trim().is_empty() || truth::wants_action(owner)
+        // What he found out for somebody who has gone on talking comes without new words of theirs, and is ordinary talk.
+        let unknown = owner.trim().is_empty() && self.did.is_empty();
+        pending || self.did.iter().any(|d| d.effect) || unknown || truth::wants_action(owner)
     }
 
     fn hear(&mut self, sound: Vec<u8>, waits: bool, host: &dyn Host) {
@@ -170,6 +183,16 @@ impl Gate {
         self.sound.clear();
         self.cut = false;
     }
+
+    /// Ends an answer: its sound comes out if it is true, and what is true is said instead if it isn't.
+    fn conclude(&mut self, owner: &str, jarvis: &mut String, pending: usize, host: &dyn Host) {
+        if let Some(said) = self.settle(owner, jarvis, pending, host) {
+            *jarvis = said;
+            host.output(Output::Instead(jarvis));
+        }
+        host.output(Output::Said { owner: owner.trim(), jarvis: jarvis.trim() });
+        *self = Gate::default();
+    }
 }
 
 struct Waiting {
@@ -198,7 +221,8 @@ pub struct Setup {
 /// What outlives a single connection.
 struct Talk {
     resume: Option<String>,
-    english: bool,
+    /// How much is asked for when connecting: everything, only what has long been accepted, or no language for the transcript.
+    wishes: u8,
     waiting: Vec<Waiting>,
     notes: Vec<String>,
     /// What to tell him without wanting an answer.
@@ -214,12 +238,12 @@ struct Talk {
 pub fn talk(setup: &Setup, input: &Receiver<Input>, host: &dyn Host) -> End {
     /// How often a broken connection is made again before giving up.
     const TRIES: u32 = 4;
-    let mut t = Talk { resume: None, english: true, waiting: vec![], notes: vec![], context: vec![], asked: vec![], broke: false, ready: None };
+    let mut t = Talk { resume: None, wishes: 2, waiting: vec![], notes: vec![], context: vec![], asked: vec![], broke: false, ready: None };
     let mut tries = 0;
     loop {
         let began = Instant::now();
         match connection(setup, &mut t, input, host) {
-            Ok(Next::PlainTranscript) => continue,
+            Ok(Next::Simpler) => continue,
             // Google closes long connections on purpose; the conversation continues on a new one.
             Ok(Next::Resume) if t.resume.is_some() => {}
             Ok(Next::Resume) => return End::Lost("Google closed it".into()),
@@ -254,19 +278,23 @@ pub fn talk(setup: &Setup, input: &Receiver<Input>, host: &dyn Host) -> End {
 /// Why a connection should be opened again.
 enum Next {
     Resume,
-    /// Google refused the language setting for the transcript, so do without it.
-    PlainTranscript,
+    /// Google refused how the conversation was to be set up, so ask for less.
+    Simpler,
 }
 
 /// Runs one connection.
 fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn Host) -> Result<Next, End> {
-    let Talk { resume, english, waiting, notes, context, asked, broke, ready: since } = t;
+    let Talk { resume, wishes, waiting, notes, context, asked, broke, ready: since } = t;
     let (mut socket, _) = tungstenite::connect(format!("{}?key={}", setup.address, setup.key)).map_err(why)?;
     impatient(&mut socket).map_err(|e| End::Lost(e.to_string()))?;
     // Without a language, Google guesses one from the accent, and guessed Hindi for the owner's English.
-    let transcript = if *english { json!({ "languageCodes": ["en-US"], "customVocabulary": setup.names }) } else { json!({}) };
-
-    send(&mut socket, json!({ "setup": {
+    // Indian English is the closest to a Bangladeshi accent that it knows.
+    let transcript = match *wishes {
+        2 => json!({ "languageCodes": ["en-IN", "en-US"], "customVocabulary": setup.names }),
+        1 => json!({ "languageCodes": ["en-US"], "customVocabulary": setup.names.iter().take(12).collect::<Vec<_>>() }),
+        _ => json!({}),
+    };
+    let mut wanted = json!({ "setup": {
         "model": MODEL,
         "generationConfig": { "responseModalities": ["AUDIO"], "speechConfig": {
             "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": setup.voice } }, "languageCode": "en-US" } },
@@ -275,7 +303,12 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
         "inputAudioTranscription": transcript, "outputAudioTranscription": {},
         "contextWindowCompression": { "slidingWindow": {} },
         "sessionResumption": resume.as_ref().map_or(json!({}), |h| json!({ "handle": h })),
-    }}))?;
+    }});
+    if *wishes == 2 {
+        // Google waits about 800 ms before it takes a pause for the end. Shorter feels like talking, and leaves room to think.
+        wanted["setup"]["realtimeInputConfig"] = json!({ "automaticActivityDetection": { "silenceDurationMs": 600, "prefixPaddingMs": 100 } });
+    }
+    send(&mut socket, wanted)?;
 
     let (mut ready, mut owner, mut jarvis) = (false, String::new(), String::new());
     let mut early: Vec<Vec<u8>> = vec![];
@@ -283,9 +316,17 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
     let mut frame: Option<Vec<u8>> = None;
     let mut acted = false;
     let mut last_words = Instant::now();
+    let mut last_sound = Instant::now();
     let mut gate = Gate::default();
+    // Google says at once when an answer is made, but calls the turn complete only after the time it takes to play it. What
+    // is held back must not wait for that. The words can come a little later than their sound.
+    let (mut made, mut said_at, mut concluded): (Option<Instant>, Instant, bool) = (None, Instant::now(), false);
     loop {
         host.tick();
+        if made.is_some_and(|at| at.elapsed() > TRAILING) && said_at.elapsed() > TRAILING && !jarvis.trim().is_empty() && !concluded {
+            gate.conclude(&owner, &mut jarvis, waiting.iter().filter(|w| !w.told && !slow(&w.name)).count(), host);
+            (made, concluded) = (None, true);
+        }
         loop {
             match input.try_recv() {
                 Ok(Input::Sound(pcm)) => early.push(pcm),
@@ -298,6 +339,7 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
                     jarvis.clear();
                     acted = false;
                     gate = Gate::default();
+                    (made, concluded) = (None, false);
                     (*broke, *asked) = (false, vec![]);
                     host.output(Output::Said { owner: &owner, jarvis: "" });
                     send(&mut socket, json!({ "realtimeInput": { "text": text } }))?;
@@ -318,13 +360,19 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
         }
         // Until Google is ready, sound is kept instead of lost.
         if ready {
+            // Google hangs up after two minutes without anything, and a closed microphone sends nothing.
+            if early.is_empty() && last_sound.elapsed() > Duration::from_secs(40) {
+                early.push(vec![0; 3200]);
+            }
             for pcm in early.drain(..) {
+                last_sound = Instant::now();
                 send(&mut socket, json!({ "realtimeInput": { "audio": { "data": BASE64.encode(pcm), "mimeType": "audio/pcm;rate=16000" } } }))?;
             }
             if let Some(jpeg) = frame.take() {
                 send(&mut socket, json!({ "realtimeInput": { "video": { "data": BASE64.encode(jpeg), "mimeType": "image/jpeg" } } }))?;
             }
-            if !context.is_empty() {
+            // This would cut him off in the middle of a sentence.
+            if !context.is_empty() && jarvis.is_empty() && gate.sound.is_empty() {
                 let turns: Vec<Value> = context.drain(..).map(|c| json!({ "role": "user", "parts": [{ "text": c }] })).collect();
                 send(&mut socket, json!({ "clientContent": { "turns": turns, "turnComplete": false } }))?;
             }
@@ -349,9 +397,9 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
             Ok(Message::Binary(b)) => String::from_utf8_lossy(&b).into_owned(),
             Ok(Message::Close(frame)) => {
                 let (code, reason) = frame.map_or((1000, String::new()), |f| (u16::from(f.code), f.reason.to_string()));
-                if !ready && *english && code == 1007 {
-                    *english = false;
-                    return Ok(Next::PlainTranscript);
+                if !ready && *wishes > 0 && code == 1007 {
+                    *wishes -= 1;
+                    return Ok(Next::Simpler);
                 }
                 return if code == 1000 || (resume.is_some() && code == 1001) { Ok(Next::Resume) } else { Err(refusal(&reason)) };
             }
@@ -391,7 +439,7 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
         }
         for part in content["modelTurn"]["parts"].as_array().into_iter().flatten() {
             if let Some(sound) = part["inlineData"]["data"].as_str().and_then(|d| BASE64.decode(d).ok()) {
-                gate.hear(sound, gate.waits(&owner, !waiting.is_empty()), host);
+                gate.hear(sound, gate.waits(&owner, waiting.iter().any(|w| !slow(&w.name))), host);
             }
         }
         let heard = content["inputTranscription"]["text"].as_str().unwrap_or("");
@@ -406,13 +454,17 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
             }
             if !heard.is_empty() && owner.is_empty() {
                 acted = false;
+                (made, concluded) = (None, false);
                 gate = Gate { sound: std::mem::take(&mut gate.sound), ..Gate::default() };
                 (*broke, *asked) = (false, vec![]);
+            }
+            if !said.is_empty() {
+                said_at = Instant::now();
             }
             owner += heard;
             jarvis += said;
             last_words = Instant::now();
-            let waits = gate.waits(&owner, !waiting.is_empty());
+            let waits = gate.waits(&owner, waiting.iter().any(|w| !slow(&w.name)));
             if !waits && !gate.cut {
                 // Ordinary talk that turns into a claim is stopped where it is.
                 if truth::claims(&jarvis) && !gate.did.iter().any(|d| !d.effect) {
@@ -453,20 +505,19 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
                 Err(e) => answer(&mut socket, id, name, &format!("Not done. {e}"))?,
             }
         }
+        if content["generationComplete"] == true && !concluded {
+            made = Some(Instant::now());
+        }
         if content["turnComplete"] == true {
-            let spoke = !jarvis.trim().is_empty() || !gate.sound.is_empty();
-            if spoke {
-                if let Some(said) = gate.settle(&owner, &jarvis, waiting.iter().filter(|w| !w.told).count(), host) {
-                    jarvis = said;
-                    host.output(Output::Instead(&jarvis));
-                }
-                host.output(Output::Said { owner: owner.trim(), jarvis: jarvis.trim() });
-                gate = Gate::default();
+            if !concluded && (!jarvis.trim().is_empty() || !gate.sound.is_empty()) {
+                gate.conclude(&owner, &mut jarvis, waiting.iter().filter(|w| !w.told && !slow(&w.name)).count(), host);
             }
+            (made, concluded) = (None, false);
             if !owner.is_empty() && !jarvis.is_empty() && !acted {
                 host.record(owner.trim(), jarvis.trim());
             }
             (owner, jarvis, acted) = (String::new(), String::new(), false);
+            host.output(Output::Over);
         }
     }
 }
@@ -522,7 +573,7 @@ fn report(socket: &mut Socket, waiting: &mut Vec<Waiting>, did: &mut Vec<Did>, h
                 send(socket, json!({ "realtimeInput": { "text": format!("[JARVIS] The owner answered. Result: {result}") } }))?
             }
             Some((result, false)) => answer(socket, &w.call, &w.name, &result)?,
-            None if !w.told && w.since.elapsed() > ANSWER_LIMIT => {
+            None if !w.told && w.since.elapsed() > if slow(&w.name) { 5 * ANSWER_LIMIT } else { ANSWER_LIMIT } => {
                 answer(socket, &w.call, &w.name, "Still working. The result will appear on the screen.")?
             }
             None => left.push(w),
@@ -533,7 +584,11 @@ fn report(socket: &mut Socket, waiting: &mut Vec<Waiting>, did: &mut Vec<Did>, h
 }
 
 fn answer(socket: &mut Socket, id: &str, name: &str, result: &str) -> Result<(), End> {
-    send(socket, json!({ "toolResponse": { "functionResponses": [{ "id": id, "name": name, "response": { "result": result } }] } }))
+    let mut one = json!({ "id": id, "name": name, "response": { "result": result } });
+    if slow(name) {
+        one["scheduling"] = json!("WHEN_IDLE");
+    }
+    send(socket, json!({ "toolResponse": { "functionResponses": [one] } }))
 }
 
 fn send(socket: &mut Socket, message: Value) -> Result<(), End> {
@@ -582,8 +637,9 @@ pub fn actions() -> Value {
     all.retain(|a| !more.iter().any(|m| m["name"] == a["name"]));
     all.extend(more);
     for action in &mut all {
-        // He waits for the result before speaking, so he can't announce something that then fails.
-        action["behavior"] = json!("BLOCKING");
+        // For everything else he waits for the result before speaking, so he can't announce something that then fails.
+        let quick = !action["name"].as_str().is_some_and(slow);
+        action["behavior"] = json!(if !quick { "NON_BLOCKING" } else { "BLOCKING" });
     }
     Value::Array(all)
 }

@@ -265,7 +265,7 @@ impl Brain {
     }
 
     /// Turns speech (a WAV file's bytes) into text. The sound is passed through memory and never saved.
-    pub fn hear(&self, sound: Vec<u8>) -> Result<String, String> {
+    pub fn hear(&self, sound: Vec<u8>, words: &[String], careful: bool) -> Result<String, String> {
         if !self.can_hear() {
             return Err("Speech recognition is not installed.".into());
         }
@@ -276,7 +276,11 @@ impl Brain {
         if silent(&sound) {
             return Ok(String::new());
         }
-        let (program, model) = self.hearing();
+        let (program, mut model) = self.hearing();
+        let larger = model.with_file_name("ggml-small-q5_1.bin");
+        if careful && larger.is_file() {
+            model = larger;
+        }
         // Whisper normally examines 30 seconds; half is enough for a short request and takes half the time.
         let window = if sound.len() < 14 * 32_000 { "768" } else { "0" };
         let mut child = Command::new(program)
@@ -284,7 +288,9 @@ impl Brain {
             .arg(model)
             // "-otxt" is what makes it print the text when the sound is piped in.
             .args(["-f", "-", "-otxt", "-l", "en", "-nt", "-np", "-t", "6", "-ac", window])
-            .args(["--prompt", "JARVIS, open Google Chrome. Open VS Code. Search for React documentation. Remind me, handover, notepad, screen recording."])
+            // Written like something that was just said, because it goes on in the same style. Its memory is short, so the
+            // owner's own words come first and the rest is cut.
+            .arg("--prompt").arg(format!("JARVIS, open Google Chrome. Search for React documentation. Remind me, handover, screen recording. {}.", words.iter().take(40).cloned().collect::<Vec<_>>().join(", ")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -477,7 +483,7 @@ pub fn plan(name: &str, args: &Value, request: &str, now: &ZonedDateTime) -> Res
         "hand_control" => intent("hands.open", json!({ "mode": need("mode")? })),
         "float" => intent("view.open", json!({ "kind": need("kind")?, "what": text("what").unwrap_or("") })),
         "start_job" => intent("job.run", json!({ "goal": need("goal")? })),
-        "job_control" => intent("job.control", json!({ "do": need("action")? })),
+        "job_control" => intent("job.control", json!({ "do": if args["action"] == "change" { format!("change:{}", need("to")?) } else { need("action")?.to_string() } })),
         "panel" => intent("panel", json!({ "do": need("action")? })),
         "stop_everything" => intent("stop", json!({})),
         "find_files" => intent("files.search", json!({ "name": need("name")? })),

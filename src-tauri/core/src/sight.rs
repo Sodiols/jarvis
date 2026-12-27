@@ -174,9 +174,18 @@ pub fn mouse(args: &Value, cx: &Context) -> Result<Output, Fail> {
     let shown = if label.is_empty() { what.to_string() } else { label.clone() };
     let _ = cx.desk.marks.show(&window, vec![Mark { rect: wide(&spot.item.rect), shape: Shape::Box, label: shown.chars().take(28).collect() }], Box::new(|| None));
     (cx.panel)(&format!("at:{},{},{name}", middle(&spot.item.rect).x, middle(&spot.item.rect).y));
-    sleep(Duration::from_millis(380));
+    if desktop::front() == window.handle { sleep(Duration::from_millis(380)); }
     cx.desk.marks.clear();
     let expected = Expected::before(&window, args);
+    // Something with a name can be pressed in a window behind the owner's, and their mouse stays theirs.
+    if how == How::Click && desktop::front() != window.handle && spot.by == "name" && !matches!(spot.item.kind, "" | "text" | "image") {
+        (cx.panel)("at:");
+        let did = input::press(&window, &spot.item, None, cx.token)?;
+        if expected.words.is_empty() && did.known {
+            return Ok(Output::new(did.said, json!({ "label": shown, "seen": true, "saw": "Read back from the control itself." })));
+        }
+        return expected.after(&window, did.said.trim_end_matches('.').to_string(), cx);
+    }
     let done = input::mouse(&window, middle(&spot.item.rect), &how, to.as_ref().map(|t| middle(&t.item.rect)), steps, cx.token);
     (cx.panel)("at:");
     done?;

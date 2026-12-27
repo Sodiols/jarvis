@@ -71,6 +71,12 @@ pub struct Config {
     pub screen_to_google: bool,
     /// While talking, let Google see the window in use as it changes, up to one picture a second. Off unless switched on.
     pub screen_live: bool,
+    /// Read typed answers aloud in his Google voice too, not in Windows'. Private lists, notes and files never go there.
+    pub own_voice: bool,
+    /// Use the larger speech model on this PC: slower, and better with accents.
+    pub careful_hearing: bool,
+    /// Names and words the owner often says, with commas between them, to help both kinds of listening.
+    pub my_words: String,
     /// How fast the pointer travels when JARVIS moves it, in percent.
     pub pointer_speed: u32,
     /// Where the small companion sits: "bottom", "bottom_right", "top", or "x,y" in pixels after it was dragged.
@@ -159,6 +165,9 @@ impl Default for Config {
             answer_mode: AnswerMode::Both,
             screen_to_google: false,
             screen_live: false,
+            own_voice: true,
+            careful_hearing: false,
+            my_words: String::new(),
             pointer_speed: 100,
             companion_place: "bottom".into(),
             companion_stays: true,
@@ -193,6 +202,13 @@ impl Default for Config {
     }
 }
 
+/// Every setting added after V7. V7 refuses a file with a setting it doesn't know, so these are kept in a file of their own,
+/// which older versions never read. Add each new setting here, and going back to an older version keeps working.
+const NEWER: &[&str] = &["screen_live", "pointer_speed", "own_voice", "my_words", "careful_hearing"];
+const NEWER_FILE: &str = "config.newer.json";
+
+type Settings = serde_json::Map<String, serde_json::Value>;
+
 /// The characters he can be. Each is drawn in `Character.tsx`.
 pub const LOOKS: &[&str] = &["core", "tide", "pip", "ember", "prism"];
 
@@ -220,6 +236,9 @@ impl Config {
             if !path.is_absolute() || path.components().any(|c| c.as_os_str() == "..") {
                 return Err(format!("\"{folder}\" is not a full folder path."));
             }
+        }
+        if self.my_words.chars().count() > 600 {
+            return Err("Keep your words under 600 letters.".into());
         }
         if self.occupation.chars().count() > 200 || self.city.chars().count() > 80 {
             return Err("Keep that to one short sentence.".into());
@@ -273,6 +292,20 @@ impl Config {
         }
     }
 
+    /// What the owner is likely to say: their own words first, then names and terms that listening often gets wrong.
+    pub fn vocabulary(&self) -> Vec<String> {
+        const USUAL: &str = "JARVIS, Google Chrome, VS Code, YouTube, GitHub, React, Next.js, TypeScript, Tailwind, Supabase, Claude Code, Codex, CapCut, Canva, Photoshop, Premiere Pro, Figma, Notepad, Excel, WhatsApp, Facebook, Gmail, contrast, exposure, brightness, saturation, temperature, opacity, timeline, clip, caption, subtitle, transition, keyframe, template, export, square, portrait, thumbnail, playlist, browser tab, Bangla, Dhaka, taka";
+        let mut all: Vec<String> = vec![];
+        for word in self.my_words.split([',', '\n']).chain([self.owner_name.as_str()]).chain(USUAL.split(',')).map(str::trim).filter(|w| !w.is_empty() && w.chars().count() <= 60) {
+            if !all.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+                all.push(word.to_string());
+            }
+        }
+        // Google says that more than a hundred no longer help.
+        all.truncate(100);
+        all
+    }
+
     /// What the owner has told JARVIS about themselves, as a sentence for the AI.
     pub fn about(&self) -> String {
         let work = self.occupation.trim();
@@ -298,13 +331,28 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return (Config::default(), None),
             Err(e) => return Self::fallback(path, e.to_string()),
         };
-        match serde_json::from_str::<Config>(&text)
-            .map_err(|e| e.to_string())
-            .and_then(|c| c.validate().map(|_| c))
-        {
-            Ok(config) => (config, None),
-            Err(e) => Self::fallback(path, e),
+        let read = |all: Settings| serde_json::from_value::<Config>(all.into()).map_err(|e| e.to_string()).and_then(|c| c.validate().map(|_| c));
+        let mut all: Settings = match serde_json::from_str(&text) {
+            Ok(all) => all,
+            Err(e) => return Self::fallback(path, e.to_string()),
+        };
+        let plain = all.clone();
+        // V8 still wrote these into the main file. If that was the last version to save, its values are the newest.
+        for (key, value) in Self::newer(path).into_iter().filter(|(k, _)| NEWER.contains(&k.as_str())) {
+            all.entry(key).or_insert(value);
         }
+        match read(all) {
+            Ok(config) => (config, None),
+            // Only the newer settings are damaged. They start again from their defaults, and nothing else is lost.
+            Err(e) => match read(plain) {
+                Ok(config) => (config, Some(format!("Some of your newer settings could not be used ({e}), so those are back to their defaults."))),
+                Err(e) => Self::fallback(path, e),
+            },
+        }
+    }
+
+    fn newer(path: &Path) -> Settings {
+        fs::read_to_string(path.with_file_name(NEWER_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
     fn fallback(path: &Path, why: String) -> (Config, Option<String>) {
@@ -324,17 +372,57 @@ impl Config {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let temp = path.with_extension("tmp");
-        fs::write(&temp, text)
-            .and_then(|_| fs::rename(&temp, path))
-            .map_err(|e| format!("Settings could not be saved: {e}"))
+        let oops = |e: String| format!("Settings could not be saved: {e}");
+        let serde_json::Value::Object(mut all) = serde_json::to_value(self).map_err(|e| oops(e.to_string()))? else { return Err(oops("not an object".into())) };
+        // What a still newer version put there stays.
+        let mut newer = Self::newer(path);
+        newer.extend(NEWER.iter().filter_map(|k| all.shift_remove(*k).map(|v| (k.to_string(), v))));
+        let write = |to: &Path, what: &Settings| {
+            let temp = to.with_extension("tmp");
+            serde_json::to_string_pretty(what).map_err(|e| e.to_string()).and_then(|text| fs::write(&temp, text).and_then(|_| fs::rename(&temp, to)).map_err(|e| e.to_string())).map_err(oops)
+        };
+        write(&path.with_file_name(NEWER_FILE), &newer)?;
+        write(path, &all)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The settings as V7 declares them: it refuses anything else and then starts in observer mode.
+    const V7: &str = "project_name owner_name occupation city owner_timezone primary_language secondary_language additional_spending_limit_bdt work_start personal_time work_preparation_time focus_review_time upload_cadence_days autonomy_mode discipline_mode resource_profile execution_profile microphone_mode wake_word_enabled screen_monitoring_enabled cloud_processing_enabled google_voice automatic_startup_enabled remote_access_enabled memory_enabled sensitive_memory_enabled shutdown_after_overnight telemetry_enabled animation speak_replies answer_mode screen_to_google companion_place companion_stays companion_look companion_size glass performance key_open key_talk key_ask key_stop knowledge_folders knowledge_to_google hands_enabled hands_speed hands_pinch hands_area set_up recording_frames record_microphone record_sound ai_enabled job_steps job_minutes approved_folders project_folders automation_paused";
+
+    #[test]
+    fn older_and_newer_versions_can_take_turns() {
+        let dir = std::env::temp_dir().join(format!("jarvis-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        let wanted = Config { screen_live: true, pointer_speed: 150, occupation: "editor".into(), autonomy_mode: Autonomy::Autonomous, ..Config::default() };
+        // From V8, which kept everything in one file.
+        fs::write(&path, serde_json::to_string(&wanted).unwrap()).unwrap();
+        assert_eq!(Config::load(&path), (wanted.clone(), None));
+        wanted.save(&path).unwrap();
+        let old: Settings = serde_json::from_str(&read("config.json")).unwrap();
+        assert!(old.keys().all(|k| V7.split(' ').any(|known| known == k)), "V7 would refuse this: {old:?}");
+        // V7 changes something of its own, and a later version left something here that this one doesn't know.
+        fs::write(&path, read("config.json").replace("editor", "teacher")).unwrap();
+        fs::write(dir.join(NEWER_FILE), r#"{"screen_live":true,"pointer_speed":150,"from_v9":[1],"autonomy_mode":"observer"}"#).unwrap();
+        let (back, problem) = Config::load(&path);
+        assert_eq!((back.occupation.as_str(), back.screen_live, back.pointer_speed, problem), ("teacher", true, 150, None));
+        assert_eq!(back.autonomy_mode, Autonomy::Autonomous, "only newer settings are read from the second file");
+        back.save(&path).unwrap();
+        assert!(read(NEWER_FILE).contains("from_v9"));
+        // Damage to the newer ones costs only those.
+        fs::write(dir.join(NEWER_FILE), r#"{"screen_live":true,"pointer_speed":9000}"#).unwrap();
+        let (kept, problem) = Config::load(&path);
+        assert!(problem.is_some() && kept.occupation == "teacher" && !kept.screen_live && kept.pointer_speed == 100 && kept.autonomy_mode == Autonomy::Autonomous);
+        // A setting nobody knows in the main file is still refused as before.
+        fs::write(&path, r#"{"autonomy_mod":"observer"}"#).unwrap();
+        assert_eq!(Config::load(&path).0.autonomy_mode, Autonomy::Observer);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn shortcuts_stay_out_of_the_way_of_typing() {

@@ -3,7 +3,7 @@ use crate::when;
 use jiff::ZonedDateTime;
 use serde_json::{json, Value};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct Intent {
     pub tool: &'static str,
     pub args: Value,
@@ -182,6 +182,12 @@ pub fn parse(input: &str, now: &ZonedDateTime) -> Option<Intent> {
             "find files named", "find files", "find file", "find",
         ],
     ) {
+        // "Find me ..." is about the world, unless it names something that is kept here.
+        let words: Vec<String> = rest.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(String::from).collect();
+        let here = words.iter().any(|w| ["file", "files", "document", "documents", "photo", "photos", "picture", "pictures", "pdf", "folder", "screenshot", "screenshots", "invoice", "spreadsheet", "presentation", "my"].contains(&w.as_str()));
+        if words.first().is_some_and(|w| ["me", "a", "an", "some"].contains(&w.as_str())) && !here {
+            return None;
+        }
         return (!rest.is_empty())
             .then(|| Intent { tool: "files.search", args: json!({ "name": rest }) });
     }
@@ -248,6 +254,10 @@ fn on_screen(text: &str) -> Option<Intent> {
         "pause recording" | "pause the recording" => return intent("record.pause", json!({ "on": true })),
         "resume recording" | "resume the recording" | "continue recording" | "continue the recording" => return intent("record.pause", json!({ "on": false })),
         "show me the recording" | "open the recording" | "play the recording" | "show the recording" | "show my recording" | "show me my recording" => return intent("path.latest", json!({ "kind": "recording", "place": "" })),
+        _ if ["change the job: ", "change the job to ", "tell the job to ", "in the job, ", "for the job: "].iter().any(|s| text.to_lowercase().starts_with(s)) => {
+            let what = text.split_once([':', ',']).map_or_else(|| text.splitn(4, ' ').last().unwrap_or(""), |(_, w)| w).trim();
+            return if what.is_empty() { None } else { intent("job.control", json!({ "do": format!("change:{what}") })) };
+        }
         "pause the job" | "pause the task" | "pause that job" | "hold on with the job" => return intent("job.control", json!({ "do": "pause" })),
         "resume the job" | "continue the job" | "resume the task" | "continue the task" | "continue what you were doing" | "carry on with the job" | "go on with the job" | "finish the job" | "pick up where you left off" => return intent("job.control", json!({ "do": "resume" })),
         "stop the job" | "cancel the job" | "stop the task" | "cancel the task" => return intent("job.control", json!({ "do": "stop" })),

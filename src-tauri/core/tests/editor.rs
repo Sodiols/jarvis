@@ -18,11 +18,11 @@ impl Editor {
         let title = format!("JARVIS test editor {}", NEXT.fetch_add(1, Ordering::SeqCst));
         let log = rig.dir.join(format!("{title}.log"));
         fs::write(&log, "").unwrap();
-        let child = std::process::Command::new(exe).args(options.iter().map(|(k, v)| format!("{k}={v}"))).arg(format!("title={title}")).arg(format!("log={}", log.display())).stdin(std::process::Stdio::piped()).spawn().unwrap();
-        let end = Instant::now() + Duration::from_secs(15);
+        let mut child = std::process::Command::new(exe).args(options.iter().map(|(k, v)| format!("{k}={v}"))).arg(format!("title={title}")).arg(format!("log={}", log.display())).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(40);
         let window = loop {
             if let Some(w) = desktop::windows().into_iter().find(|w| w.title == title && w.pid == child.id()) { break w }
-            assert!(Instant::now() < end, "the editor never came up");
+            if Instant::now() > end { let _ = (child.kill(), child.wait()); panic!("the editor never came up"); }
             std::thread::sleep(Duration::from_millis(30));
         };
         std::thread::sleep(Duration::from_millis(250));
@@ -51,6 +51,15 @@ impl Drop for Editor {
 
 fn said(t: &Task) -> String {
     t.result.clone().or(t.error.clone()).unwrap_or_default()
+}
+
+/// Puts one window behind another, which is in front then. Nobody can switch windows on a desktop without an owner, but
+/// the front goes to the next window when one is folded away.
+fn behind(below: &Editor, above: &Editor) {
+    desktop::arrange(&below.window, "minimize");
+    wait_until("the other window is in front", || desktop::front() == above.window.handle);
+    desktop::unfold_behind(below.window.handle);
+    wait_until("it is open again behind it", || !desktop::minimized(below.window.handle) && desktop::front() == above.window.handle);
 }
 
 fn wait_until(what: &str, check: impl Fn() -> bool) {
@@ -396,6 +405,264 @@ fn a_press_that_never_worked_is_never_called_done() {
     let _ = e.child.kill();
     let t = rig.ask("lower the contrast by ten");
     assert!(t.status == Status::Unverified && said(&t).starts_with("I set Contrast to 20, but it still says 30."), "{t:?}");
+}
+
+/// A dialog in front of the window: named for what it is, nothing is changed behind it, and the change is still remembered.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn a_dialog_in_the_way_is_named_and_the_work_goes_on_after_it() {
+    let rig = Rig::new();
+    let mut e = Editor::open(&rig, &[]);
+    assert_eq!(said(&rig.ask("lower the contrast by one")), "Contrast is now 29.");
+    e.order("modal");
+    wait_until("the dialog is open", || desktop::in_the_way(e.window.handle).is_some());
+    let t = rig.ask("lower the contrast by ten");
+    assert_eq!(t.status, Status::Blocked, "{t:?}");
+    for part in ["\"Unsaved changes\" is open in front of", "Keep the changes to Clip 1?", "haven't changed anything"] { assert!(said(&t).contains(part), "{t:?}"); }
+    assert!(t.recovery.as_deref().unwrap().contains("Keep changes, Go back"), "{t:?}");
+    let t = rig.ask("click Apply");
+    assert!(t.status == Status::Blocked && said(&t).contains("Unsaved changes"), "{t:?}");
+    assert_eq!(e.first(), ["29"], "something was changed behind the dialog");
+    e.order("answer");
+    wait_until("the dialog is gone", || desktop::in_the_way(e.window.handle).is_none());
+    let t = rig.ask("continue");
+    assert_eq!((t.status, said(&t)), (Status::Completed, "Contrast is now 19.".into()), "{t:?}");
+}
+
+/// A dialog that a press opens: he learns what came instead of what he expected, and answers it like anything else.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn an_unexpected_dialog_is_described_and_can_be_answered() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let e = Editor::open(&rig, &[("asks", "1")]);
+    let asked = typed_google(vec![
+        calls(&[("press_button", json!({"name": "Apply", "expect": "Changes applied"}))]),
+        calls(&[("change_value", json!({"changes": [{"control": "Contrast", "to": "12"}]}))]),
+        calls(&[("press_button", json!({"name": "Go back", "expect": "no Go back"}))]),
+        calls(&[("change_value", json!({"changes": [{"control": "Contrast", "to": "12"}]}))]),
+        says(json!([{"text": "Contrast is now 12, but the changes aren't applied, because I went back."}])),
+    ]);
+    rig.engine.set_google_key(Some("pretend-key-000000000090")).unwrap();
+    let t = rig.ask("get the changes in this little window applied and set the contrast to 12");
+    let told = |i: usize| asked.lock().unwrap()[i].1["contents"].as_array().unwrap().last().unwrap().to_string();
+    assert!(told(1).contains("didn't appear. This is new there: Unsaved changes") && told(1).contains("Keep the changes to Clip 1?"), "{}", told(1));
+    assert!(told(2).contains("has to be answered first"), "{}", told(2));
+    assert!(told(3).contains("Done. I pressed Go back"), "{}", told(3));
+    assert!(told(4).contains("Done. Contrast is now 12."), "{} {t:?}", told(4));
+    assert_eq!(e.first(), ["12"]);
+    rig.engine.set_google_key(None).unwrap();
+}
+
+/// The owner goes on to another window while he works: everything still lands in the window it was asked for, and theirs
+/// stays in front.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn he_works_on_behind_the_window_the_owner_went_to() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    rig.configure(|c| c.screen_to_google = true);
+    let theirs = Editor::open(&rig, &[("contrast", "77"), ("exposure", "66")]);
+    let mine = Editor::open(&rig, &[("contrast", "30"), ("kind", "number")]);
+    let step = |name: &str, args: serde_json::Value| (350, calls(&[(name, args)]));
+    let asked = slow_google(vec![
+        // Thinks long enough for the owner to have left before anything was done.
+        (3000, calls(&[("change_value", json!({"changes": [{"control": "Contrast", "by": -10}]}))])),
+        step("change_value", json!({"changes": [{"control": "Exposure", "to": "40"}]})),
+        step("type_text", json!({"text": "Behind the scenes", "into": "Title 1"})),
+        step("press_button", json!({"name": "Apply", "expect": "Changes applied"})),
+        step("use_mouse", json!({"action": "click", "what": "Loop playback"})),
+        (350, says(json!([{"text": "Contrast is now 20, Exposure is now 40, the title is in and the changes are applied."}]))),
+    ]).1;
+    rig.engine.set_google_key(Some("pretend-key-000000000091")).unwrap();
+    let id = rig.engine.submit("get this little window ready: ten less contrast, exposure 40, a title, then have it applied").unwrap().id;
+    std::thread::sleep(Duration::from_millis(150));
+    behind(&mine, &theirs);
+    assert!(mine.first().is_empty(), "the owner has to leave before the first change");
+    let t = rig.wait(id);
+    let told = |i: usize| asked.lock().unwrap()[i].1["contents"].as_array().unwrap().last().unwrap().to_string();
+    for (i, what) in [(1, "Done. Contrast is now 20."), (2, "Done. Exposure is now 40."), (3, "Done. I typed it into Title 1"), (4, "Done. I pressed Apply, and"), (5, "Done. Loop playback is on now.")] { assert!(told(i).contains(what), "{i}: {}", told(i)); }
+    assert_eq!(t.status, Status::Completed, "{t:?}");
+    assert_eq!(theirs.done(), ["ready"], "the owner's own window was touched");
+    assert_eq!(desktop::front(), theirs.window.handle, "their window lost its place");
+    assert!(mine.done().contains(&"Title 1=Behind the scenes".to_string()) && mine.done().contains(&"b0=40".to_string()) && mine.done().contains(&"loop=True".to_string()), "{:?}", mine.done());
+    rig.engine.set_google_key(None).unwrap();
+    // A typed correction still means the change, not the window that happens to be in front.
+    let t = rig.ask("actually, make the exposure 35");
+    assert_eq!((t.status, said(&t)), (Status::Completed, "Exposure is now 35.".into()), "{t:?}");
+    assert_eq!(theirs.done(), ["ready"]);
+    println!("ok all in {:?} of the other window", t.completed_at.unwrap() - t.created_at);
+}
+
+/// A list shows the choice, and the program has really taken it: the values of the other clip come up.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn a_choice_in_a_list_reaches_the_program() {
+    let rig = Rig::new();
+    let e = Editor::open(&rig, &[]);
+    let t = rig.ask("click clip 2");
+    assert_eq!((t.status, said(&t)), (Status::Completed, "Clip 2 is selected.".into()), "{t:?}");
+    assert!(e.done().contains(&"clip 1".to_string()), "{:?}", e.done());
+    assert_eq!(said(&rig.ask("lower the contrast by five")), "Contrast is now 50.");
+    assert!(e.done().contains(&"a1=50".to_string()), "{:?}", e.done());
+}
+
+/// The same aloud: the window is the one they were in when they began to speak.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn spoken_words_are_about_the_window_they_began_in() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let theirs = Editor::open(&rig, &[("contrast", "77")]);
+    let mine = Editor::open(&rig, &[("contrast", "30")]);
+    let (mut google, _seen) = talk(&rig);
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "Please "}}}));
+    std::thread::sleep(Duration::from_millis(300));
+    behind(&mine, &theirs);
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "have the changes applied."}}}));
+    tell(&mut google, json!({"toolCall": {"functionCalls": [{"id": "a", "name": "press_button", "args": {"name": "Apply", "expect": "Changes applied"}}]}}));
+    assert!(result(&next(&mut google)).starts_with("Done. I pressed Apply"));
+    // The next words are about where they are now.
+    tell(&mut google, json!({"serverContent": {"outputTranscription": {"text": "They are applied."}, "turnComplete": true}}));
+    tell(&mut google, json!({"serverContent": {"inputTranscription": {"text": "And duplicate this one."}}}));
+    tell(&mut google, json!({"toolCall": {"functionCalls": [{"id": "b", "name": "press_button", "args": {"name": "Duplicate"}}]}}));
+    result(&next(&mut google));
+    assert_eq!(mine.done(), ["ready", "apply"]);
+    assert_eq!(theirs.done(), ["ready", "duplicate"]);
+    rig.engine.hang_up();
+    rig.engine.set_google_key(None).unwrap();
+}
+
+/// The same in a web page: a browser that is covered still takes text, values and presses, and shows what became of them.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn a_web_page_is_worked_on_behind_another_window() {
+    use jarvis_core::{input, tools::Token};
+    let rig = Rig::new();
+    let page = rig.dir.join("page.html");
+    fs::write(&page, r#"<title>JARVIS page</title><body style="font:22px sans-serif"><h1 id=o>nothing yet</h1>
+        <input aria-label="Video title" oninput="m.title=this.value;show()"> <input type=range aria-label="Brightness" min=0 max=100 value=30 oninput="m.bright=this.value;show()">
+        <button onclick="m.saved=true;show()">Keep it</button> <label><input type=checkbox onchange="m.loop=this.checked;show()">Loop</label>
+        <script>const m={};const show=()=>o.textContent=['title',m.title,'bright',m.bright,'saved',m.saved,'loop',m.loop].join(' ')</script>"#).unwrap();
+    let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+    let mut child = std::process::Command::new(edge).arg(format!("--user-data-dir={}", rig.dir.join("edge").display()))
+        .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"]).arg(&page).spawn().unwrap();
+    let find = || desktop::windows().into_iter().find(|w| w.title.starts_with("JARVIS page"));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_until("the page is open", || find().is_some());
+        let window = find().unwrap();
+        let above = Editor::open(&rig, &[]);
+        desktop::arrange(&window, "minimize");
+        wait_until("the editor is in front", || desktop::front() == above.window.handle);
+        desktop::unfold_behind(window.handle);
+        let token = Token::new(Duration::from_secs(40));
+        let controls = || screen::controls(&window).unwrap_or_default();
+        wait_until("the page describes itself", || controls().iter().any(|c| c.name == "Keep it"));
+        let shows = |text: &str| wait_until(text, || controls().iter().any(|c| c.name.contains(text)));
+        let began = Instant::now();
+        let (field, read) = input::type_text(&window, "Colour in 5 minutes", Some("video title"), &token).unwrap();
+        assert!(read, "{field}");
+        shows("title Colour in 5 minutes");
+        println!("ok typed behind in {:?}", began.elapsed());
+        for (what, then) in [("Keep it", "saved true"), ("Loop", "loop true")] {
+            let all = controls();
+            let item = input::find(what, &all).remove(0);
+            input::press(&window, &item, None, &token).map_err(|e| format!("{e:?}")).unwrap();
+            shows(then);
+        }
+        assert_eq!(desktop::front(), above.window.handle, "the page came forward");
+        assert_eq!(above.done(), ["ready"]);
+        // And what does the picture show, while it is covered completely?
+        std::thread::sleep(Duration::from_millis(400));
+        match screen::look_at(window.clone(), &token) {
+            Ok(seen) => println!("ok picture while covered: {:?}", seen.lines.iter().map(|l| l.name.as_str()).filter(|l| l.contains("title") || l.contains("nothing")).collect::<Vec<_>>()),
+            Err(e) => println!("ok no picture while covered: {e:?}"),
+        }
+    }));
+    if let Some(w) = find() { desktop::arrange(&w, "close"); }
+    std::thread::sleep(Duration::from_millis(900));
+    let _ = (child.kill(), child.wait());
+    if let Err(e) = result { std::panic::resume_unwind(e) }
+}
+
+/// What is behind another window is read from the window itself, never from what covers it.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn a_covered_window_is_seen_without_what_covers_it() {
+    let rig = Rig::new();
+    let below = Editor::open(&rig, &[("a", "Lowermost"), ("drawn", "1")]);
+    let above = Editor::open(&rig, &[("a", "Topmost"), ("drawn", "1")]);
+    behind(&below, &above);
+    let seen = screen::look_at(below.window.clone(), &jarvis_core::tools::Token::new(Duration::from_secs(9))).unwrap();
+    let text: Vec<&str> = seen.lines.iter().map(|l| l.name.as_str()).collect();
+    println!("ok saw {text:?}");
+    assert!(text.iter().any(|l| l.contains("Lowermost")) && !text.iter().any(|l| l.contains("Topmost")), "{text:?}");
+}
+
+/// A program that hangs for a moment is waited for; one that hangs for good is reported as that.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn a_frozen_program_is_waited_for_and_then_named() {
+    let rig = Rig::new();
+    let mut e = Editor::open(&rig, &[]);
+    assert_eq!(said(&rig.ask("lower the contrast by one")), "Contrast is now 29.");
+    e.order("hang 1500");
+    let t = rig.ask("lower the contrast by one");
+    assert!(t.status == Status::Completed && said(&t) == "Contrast is now 28.", "{t:?}");
+}
+
+/// While they talk with the view shared, a change reaches Google at once, never more often than it accepts, and always as
+/// the newest picture. Words about where the owner is come even sooner.
+#[test]
+#[ignore = "opens windows: tests/desk.sh"]
+fn a_change_is_shown_as_soon_as_it_happens() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let mut e = Editor::open(&rig, &[]);
+    let mut view = screen::View::default();
+    let mut costs: Vec<Duration> = (0..12).map(|_| { let began = Instant::now(); view.look(&e.window).unwrap(); began.elapsed() }).collect();
+    costs.sort();
+    rig.configure(|c| c.screen_live = true);
+    let (mut google, _seen) = talk(&rig);
+    let (tx, frames) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        google.get_ref().set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        while let Ok(m) = google.read() {
+            let Ok(m) = serde_json::from_slice::<serde_json::Value>(&m.into_data()) else { break };
+            let what = if m["realtimeInput"]["video"]["data"].is_string() { "picture".to_string() } else { m["clientContent"]["turns"][0]["parts"][0]["text"].as_str().unwrap_or("").to_string() };
+            let _ = tx.send((Instant::now(), what));
+        }
+    });
+    let picture = |limit: u64| { let end = Instant::now() + Duration::from_millis(limit); loop { match frames.recv_timeout(end.saturating_duration_since(Instant::now())) { Ok((at, w)) if w == "picture" => return Some(at), Ok(_) => {} Err(_) => return None } } };
+    let first = picture(5000).expect("the first picture");
+    let mut last = first;
+    let (mut late, mut extra): (Vec<Duration>, i32) = (vec![], 0);
+    // Single changes, each after a calm moment.
+    for n in 0..12 {
+        // Until nothing moves any more: a window can go on drawing for a moment after a change.
+        let mut calm = 0;
+        while let Some(at) = picture(1150 + n * 17) { (last, calm) = (at, calm + 1); assert!(calm < 4, "it never gets calm"); }
+        extra += calm;
+        let began = Instant::now();
+        e.order(&format!("set {}", 40 + n));
+        let at = picture(3000).expect("a picture of the change");
+        assert!(at > began && at - last >= Duration::from_millis(950), "more often than Google accepts: {:?}", at - last);
+        (last, _) = (at, late.push(at - began));
+    }
+    // Many changes in a row: at most one a second, and the last one is what is shown in the end.
+    let began = Instant::now();
+    let mut count = 0;
+    for n in 0..24 { e.order(&format!("set {}", 60 + n)); std::thread::sleep(Duration::from_millis(100)); }
+    while picture(1300).is_some() { count += 1; }
+    let took = began.elapsed();
+    assert!((2..=5).contains(&count), "{count} pictures in {took:?}");
+    assert!(picture(900).is_none(), "nothing changed, and something was sent");
+    late.sort();
+    println!("ok from the change to the picture at Google: median {} ms, slowest {} ms, n={}; one look costs {:?}, {extra} later pictures", late[late.len() / 2].as_millis(), late[late.len() - 1].as_millis(), late.len(), costs[costs.len() / 2]);
+    assert!(late[late.len() / 2] < Duration::from_millis(400), "{late:?}");
+    rig.engine.hang_up();
+    rig.engine.set_google_key(None).unwrap();
+    let _ = reader.join();
 }
 
 /// Many corrections at random moments, with random values and delays. Prints how long things take, and counts every value

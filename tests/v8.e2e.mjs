@@ -2,47 +2,22 @@
 // happens on a desktop nobody sees, with a pretend Google and a throwaway data folder. Run: tests/v8.sh
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pretendGoogle, sleep, until } from "./stand-in.mjs";
 
 const exe = resolve(process.env.JARVIS_EXE), editor = process.env.JARVIS_EDITOR, shots = process.env.JARVIS_SHOTS;
-const dir = mkdtempSync(join(tmpdir(), "jarvis-v8-")), port = 9377, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const dir = mkdtempSync(join(tmpdir(), "jarvis-v8-")), port = 9377;
 writeFileSync(join(dir, "config.json"), JSON.stringify({ answer_mode: "write", set_up: true, ai_enabled: false, key_open: "ctrl+alt+f5", key_talk: "ctrl+alt+f6", key_ask: "ctrl+alt+f7", key_stop: "ctrl+alt+f8" }));
-const until = async (what, check, ms = 15000) => { let last; for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { try { const v = await check(); if (v) return v; } catch (e) { last = e; } } throw new Error(`Timed out waiting for ${what}${last ? `: ${last.message}` : ""}`); };
 
-/** Just enough WebSocket to be Google for one conversation. */
-const google = { got: [], sound: 0, socket: null,
-  send(message) { const body = Buffer.from(JSON.stringify(message)), size = body.length < 126 ? Buffer.from([body.length]) : Buffer.from([126, body.length >> 8, body.length & 255]); this.socket.write(Buffer.concat([Buffer.from([0x82]), size, body])); },
-  heard(text) { this.send({ serverContent: { inputTranscription: { text } } }); },
-  call(id, name, args) { this.send({ toolCall: { functionCalls: [{ id, name, args }] } }); } };
-const pretend = createServer((q, a) => { q.resume(); a.writeHead(429).end("quota"); }).on("upgrade", (request, socket) => {
-  google.socket = socket; socket.on("error", () => {});
-  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${createHash("sha1").update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")}\r\n\r\n`);
-  let left = Buffer.alloc(0);
-  socket.on("data", (data) => {
-    left = Buffer.concat([left, data]);
-    while (left.length > 6) {
-      let size = left[1] & 127, at = 2;
-      if (size === 126) { size = left.readUInt16BE(2); at = 4; } else if (size === 127) { if (left.length < 10) return; size = Number(left.readBigUInt64BE(2)); at = 10; }
-      if (left.length < at + 4 + size) return;
-      const mask = left.subarray(at, at + 4), body = Buffer.from(left.subarray(at + 4, at + 4 + size)).map((b, i) => b ^ mask[i & 3]), kind = left[0] & 15;
-      left = left.subarray(at + 4 + size);
-      if (kind !== 1) continue;
-      const message = JSON.parse(body.toString());
-      if (message.realtimeInput?.audio) google.sound++; else google.got.push(message);
-    }
-  });
-});
-await new Promise((ready) => pretend.listen(0, "127.0.0.1", ready));
+const google = await pretendGoogle();
 
 const log = join(dir, "editor.log");
 writeFileSync(log, "");
 const target = spawn(editor, ["kind=number", "contrast=30", "delay=250", "title=JARVIS app test", `log=${log}`], { stdio: ["pipe", "ignore", "ignore"] });
 const done = () => readFileSync(log, "utf8").split(/\r?\n/).filter((l) => /^[ab]\d=/.test(l));
-const app = spawn(exe, ["--startup"], { stdio: "ignore", env: { ...process.env, JARVIS_BESIDE: "1", JARVIS_DATA_DIR: dir, JARVIS_GOOGLE_ADDRESS: `http://127.0.0.1:${pretend.address().port}`, JARVIS_LIVE_ADDRESS: `ws://127.0.0.1:${pretend.address().port}/live`, WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
+const app = spawn(exe, ["--startup"], { stdio: "ignore", env: { ...process.env, JARVIS_BESIDE: "1", JARVIS_DATA_DIR: dir, JARVIS_GOOGLE_ADDRESS: `http://127.0.0.1:${google.port}`, JARVIS_LIVE_ADDRESS: `ws://127.0.0.1:${google.port}/live`, WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --use-fake-ui-for-media-stream --use-fake-device-for-media-stream` } });
 let failed;
 try {
@@ -162,7 +137,7 @@ app.kill(); target.kill();
 spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
 await sleep(500);
 try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* the browser part may still hold a file */ }
-pretend.closeAllConnections(); pretend.close();
+google.close();
 if (existsSync(dir)) spawnSync("cmd", ["/c", "rmdir", "/s", "/q", dir], { stdio: "ignore" });
 if (failed) { console.error(failed); process.exit(1); }
 console.log("PASS");

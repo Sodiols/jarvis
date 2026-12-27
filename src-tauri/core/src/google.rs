@@ -201,7 +201,7 @@ fn converse(q: &Question, model: &'static str, mut turns: Vec<Value>, hands: &dy
             news = news.or_else(|| hands.news());
             let result = if news.is_some() { "Not done. The owner has just changed the request.".to_string() } else { match did.refuse(name, &call["args"]).map_or_else(|| hands.act(name, &call["args"]), Err) {
                 Ok(id) => {
-                    let (result, found) = wait(hands, id, token)?;
+                    let (result, found) = wait(hands, id, token, &mut || ())?;
                     sources.extend(found);
                     let (status, effect) = hands.ended(id);
                     did.0.push(Did { what: Ledger::key(name, &call["args"]), result: result.clone(), status, effect });
@@ -238,9 +238,13 @@ fn converse(q: &Question, model: &'static str, mut turns: Vec<Value>, hands: &dy
 }
 
 /// Waits for an action to settle, including the owner's yes or no when it needs one.
-pub fn wait(hands: &dyn Hands, id: i64, token: &Token) -> Result<(String, Vec<Value>), Fail> {
+pub fn wait(hands: &dyn Hands, id: i64, token: &Token, look: &mut dyn FnMut()) -> Result<(String, Vec<Value>), Fail> {
     let mut last = Instant::now();
     loop {
+        look();
+        if crate::input::waits() {
+            token.spare(last.elapsed());
+        }
         // Time the owner takes to answer a question isn't work.
         if hands.outcome(id).is_some_and(|(_, asking)| asking) {
             token.spare(last.elapsed());
@@ -320,6 +324,61 @@ fn refused(why: &str) -> Problem {
         400 => Problem::Resting(10 * minute, "Google did not understand the request".into()),
         _ => Problem::Trouble(Trouble::Unavailable("I couldn't reach Google".into())),
     }
+}
+
+/// Models that read a text aloud word for word, cheapest first.
+const READERS: &[&str] = &["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+
+/// A text, read word for word in one of Google's voices, so that he sounds the same whether he talks or reads. Returns
+/// 16-bit mono sound at 24 kHz.
+pub fn read_aloud(cloud: &Cloud, key: &str, voice: &str, text: &str) -> Result<Vec<u8>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
+        // Somebody waits for the words, and Windows' voice can say them too.
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .timeout_global(Some(Duration::from_secs(9)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut why = "Google's voice needs a rest".to_string();
+    for model in READERS.iter().copied().filter(|m| cloud.lock().get(m).is_none_or(|until| Instant::now() > *until)) {
+        let body = json!({
+            "model": model, "store": false, "response_format": { "type": "audio" }, "generation_config": { "speech_config": [{ "voice": voice }] },
+            "input": [{ "type": "user_input", "content": [{ "type": "text", "text": text, "annotations": [{ "type": "speech_metadata", "style": "calm, warm and natural, like talking to a friend" }] }] }],
+        });
+        let sent = agent.post(format!("{}/interactions", address().trim_end_matches("/models"))).header("x-goog-api-key", key).header("Content-Type", "application/json").send(body.to_string());
+        let Ok(response) = sent else { return Err("I couldn't reach Google".into()) };
+        let code = response.status().as_u16();
+        let text = response.into_body().into_with_config().limit(24 << 20).read_to_string().map_err(|_| "Google stopped in the middle")?;
+        if code != 200 {
+            match refused(&format!("{code} {text}")) {
+                Problem::Resting(long, reason) => { cloud.rest(model, long); why = reason; }
+                Problem::Trouble(Trouble::Unavailable(reason)) => return Err(reason),
+                Problem::Trouble(Trouble::Stop(_)) => return Err("Google stopped".into()),
+            }
+            continue;
+        }
+        let answer: Value = serde_json::from_str(&text).map_err(|_| "Google's answer made no sense")?;
+        let sound = answer["steps"].as_array().into_iter().flatten().filter_map(|s| s["content"].as_array()).flatten().filter(|c| c["type"] == "audio").find_map(|c| c["data"].as_str()).and_then(|d| BASE64.decode(d).ok());
+        return sound.map(unwrapped).filter(|s| !s.is_empty()).ok_or_else(|| "Google sent no sound".into());
+    }
+    Err(why)
+}
+
+/// The sound inside a WAV file, or the bytes themselves when they aren't one.
+fn unwrapped(file: Vec<u8>) -> Vec<u8> {
+    if !file.starts_with(b"RIFF") {
+        return file;
+    }
+    let mut at = 12;
+    while let Some(head) = file.get(at..at + 8) {
+        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        if &head[..4] == b"data" {
+            return file[at + 8..(at + 8).saturating_add(size).min(file.len())].to_vec();
+        }
+        at = at.saturating_add(8 + size + size % 2);
+    }
+    vec![]
 }
 
 /// Looks something up with Google Search. On a free key only the live model may search, so this holds a short, silent

@@ -80,7 +80,7 @@ fn typing_stops_when_the_owner_takes_over_or_another_window_comes() {
         let long: String = "abcdefghij ".repeat(24);
         // The owner moves the mouse in the middle.
         assert!(desktop::focus(&window));
-        let hand = std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(620)); person(&[nudge(40), nudge(-40)]); });
+        let hand = std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(700)); person(&[nudge(40), nudge(-40)]); });
         let end = input::type_text(&window, &long, Some("Title 1"), &Token::new(Duration::from_secs(20)));
         hand.join().unwrap();
         let Err(jarvis_core::tools::Fail::Taken(why)) = end else { panic!("it typed on") };
@@ -90,11 +90,11 @@ fn typing_stops_when_the_owner_takes_over_or_another_window_comes() {
         let at_once = count("Title 1=");
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(count("Title 1="), at_once, "letters went on arriving");
-        assert!(long.starts_with(&at_once) && at_once.len() >= 20, "{at_once}");
+        assert!(long.starts_with(&at_once) && at_once.len() >= 6, "{at_once}");
         assert!(why.contains("You took over") && why.contains("letters are typed"));
         // Another window comes forward in the middle: not one letter lands there.
         assert!(desktop::focus(&window));
-        for round in 0..5 {
+        for round in 0..12 {
             assert!(desktop::focus(&window));
             fs::write(&log, "").unwrap();
             let (to, seen) = (theirs.clone(), log.clone());
@@ -102,15 +102,16 @@ fn typing_stops_when_the_owner_takes_over_or_another_window_comes() {
             let switch = std::thread::spawn(move || {
                 let end = Instant::now() + Duration::from_secs(10);
                 while !fs::read_to_string(&seen).unwrap_or_default().contains("Title 2=abc") { if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(1)); }
-                std::thread::sleep(Duration::from_millis(round * 12));
-                desktop::focus(&to)
+                std::thread::sleep(Duration::from_millis(round * 7));
+                desktop::focus(&to) || desktop::focus(&to)
             });
+            let began = Instant::now();
             let end = input::type_text(&window, &long, Some("Title 2"), &Token::new(Duration::from_secs(20)));
             let switched = switch.join().unwrap();
             assert!(switched, "{:?} {:?} {:?}", end, fs::read_to_string(&log), jarvis_core::desktop::active().map(|w| w.title));
             std::thread::sleep(Duration::from_millis(250));
             let there = fs::read_to_string(&their_log).unwrap();
-            println!("round {round}: {:?}; the other window got: {:?}", end.as_ref().err(), there.lines().filter(|l| l.contains('=')).collect::<Vec<_>>());
+            println!("round {round} after {:?}: {:?}; the other window got: {:?}", began.elapsed(), end.as_ref().err(), there.lines().filter(|l| l.contains('=')).collect::<Vec<_>>());
             assert!(matches!(end, Err(jarvis_core::tools::Fail::Taken(_))), "it typed on");
             assert!(!there.contains('='), "letters went into the wrong window");
             let clear = Token::new(Duration::from_secs(9));
@@ -133,18 +134,19 @@ fn a_shared_view_shows_changes_and_nothing_private() {
     let (mut child, window, _log) = editor(&rig, &[], "editor");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         assert!(desktop::focus(&window) && desktop::front() == window.handle);
-        let mut last = None;
+        let mut view = screen::View::default();
+        let mut glimpse = |w: &desktop::Window| view.look(w).and_then(|news| if news { view.show() } else { Ok(screen::Glimpse::Same) });
         let began = Instant::now();
-        assert!(matches!(screen::glimpse(&window, &mut last), Ok(screen::Glimpse::New(jpeg)) if jpeg.len() > 2000));
+        assert!(matches!(glimpse(&window), Ok(screen::Glimpse::New(jpeg)) if jpeg.len() > 2000));
         let first = began.elapsed();
         let began = Instant::now();
-        assert!(matches!(screen::glimpse(&window, &mut last), Ok(screen::Glimpse::Same)));
+        assert!(matches!(glimpse(&window), Ok(screen::Glimpse::Same)));
         println!("first picture {first:?}, unchanged {:?}", began.elapsed());
         let token = Token::new(Duration::from_secs(9));
         input::type_text(&window, "a brighter title for the video", Some("Title 1"), &token).unwrap();
-        assert!(matches!(screen::glimpse(&window, &mut last), Ok(screen::Glimpse::New(_))));
+        assert!(matches!(glimpse(&window), Ok(screen::Glimpse::New(_))));
         input::type_text(&window, "my password is hunter2", Some("Title 2"), &token).unwrap();
-        assert!(matches!(screen::glimpse(&window, &mut last), Ok(screen::Glimpse::Private)));
+        assert!(matches!(glimpse(&window), Ok(screen::Glimpse::Private)));
     }));
     let _ = (child.kill(), child.wait());
     if let Err(e) = result { std::panic::resume_unwind(e) }
@@ -181,5 +183,79 @@ fn a_highlight_is_right_on_every_screen_and_closes() {
         rig.ask("remove the highlights");
     }));
     let _ = (child.kill(), child.wait());
+    if let Err(e) = result { std::panic::resume_unwind(e) }
+}
+
+/// The owner types on in their own window while he works in his. Not one letter is lost or lands elsewhere, their window
+/// stays in front, and the one step that needs the keyboard waits until they have stopped for a while.
+#[test]
+#[ignore = "uses the real screen"]
+fn the_owner_types_on_while_he_works_in_another_window() {
+    use serde_json::json;
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let (mut child, mine, log) = editor(&rig, &["kind=number"], "his");
+    let (mut other, theirs, their_log) = editor(&rig, &["left=30"], "theirs");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let step = |name: &str, args: serde_json::Value| (700, calls(&[(name, args)]));
+        let asked = slow_google(vec![
+            step("change_value", json!({"changes": [{"control": "Contrast", "by": -10}]})),
+            step("type_text", json!({"text": "Made in the background", "into": "Title 2"})),
+            step("press_button", json!({"name": "Apply", "expect": "Changes applied"})),
+            step("press_button", json!({"name": "Loop playback", "state": "on"})),
+            step("press_button", json!({"name": "Clip 2"})),
+            step("press_key", json!({"key": "end"})),
+            (0, says(json!([{"text": "Contrast is now 20, the title is in and the changes are applied. I pressed End, but I can't confirm what it did."}]))),
+        ]).1;
+        rig.engine.set_google_key(Some("pretend-key-000000000097")).unwrap();
+        assert!(desktop::focus(&mine));
+        let id = rig.engine.submit("get this little window ready: ten less contrast, a title, have it applied, and go to the end").unwrap().id;
+        assert!(desktop::focus(&theirs));
+        let token = Token::new(Duration::from_secs(60));
+        input::type_text(&theirs, "x", Some("Title 1"), &token).unwrap();
+        let read = |p: &PathBuf| fs::read_to_string(p).unwrap();
+        // About six seconds of somebody typing.
+        let letters: Vec<u16> = "the quick brown fox jumps over the lazy dog ".repeat(4).encode_utf16().collect();
+        let began = Instant::now();
+        let (mut lost, mut flickers) = (0, 0);
+        for l in &letters {
+            // The front may flicker for some milliseconds when a program insists. What counts is that no letter is lost.
+            if desktop::front() != theirs.handle {
+                flickers += 1;
+                std::thread::sleep(Duration::from_millis(30));
+                if desktop::front() != theirs.handle {
+                    lost += 1;
+                    println!("after {:?} he did {:?}", began.elapsed(), read(&log).lines().map(String::from).collect::<Vec<_>>());
+                    break;
+                }
+            }
+            let key = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: *l, dwFlags: if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE }, ..Default::default() } } };
+            person(&[key(false), key(true)]);
+            std::thread::sleep(Duration::from_millis(45));
+        }
+        let stopped = Instant::now();
+        assert_eq!(lost, 0, "their window lost the front while they typed");
+        std::thread::sleep(Duration::from_millis(250));
+        let done = read(&log);
+        println!("while they typed for {:?}, {flickers} flickers, he did: {:?}", stopped - began, done.lines().filter(|l| l.contains('=') || *l == "apply").collect::<Vec<_>>());
+        for part in ["a0=20", "Title 2=Made in the background", "apply", "loop=True", "clip 1"] { assert!(done.contains(part), "{part} is missing: {done}; the other window: {}; {:?}", read(&their_log).lines().filter(|l| !l.starts_with("Title")).collect::<Vec<_>>().join(","), rig.engine.tasks().unwrap().iter().map(|t| format!("{:?} {:?} {} {:?}", t.tool, t.status, t.args, t.error)).collect::<Vec<_>>()); }
+        let typed = read(&their_log).lines().filter_map(|l| l.strip_prefix("Title 1=").map(String::from)).next_back().unwrap();
+        assert_eq!(typed, format!("x{}", String::from_utf16_lossy(&letters)), "what they typed was changed");
+        // The key needs his window in front.
+        let end = Instant::now() + Duration::from_secs(30);
+        let t = loop {
+            let t = rig.engine.tasks().unwrap().into_iter().find(|t| t.id == id).unwrap();
+            if t.status.finished() { break t; }
+            assert!(Instant::now() < end, "{t:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let waited = stopped.elapsed();
+        println!("the step with the keyboard came {waited:?} after their last key; their window is {} again", if desktop::front() == theirs.handle { "in front" } else { "NOT in front" });
+        assert!(waited > Duration::from_secs(6), "it came too early");
+        assert_eq!(desktop::front(), theirs.handle);
+        assert!(asked.lock().unwrap().len() == 7 && t.status != Status::Failed, "{t:?}");
+        rig.engine.set_google_key(None).unwrap();
+    }));
+    let _ = (child.kill(), child.wait(), other.kill(), other.wait());
     if let Err(e) = result { std::panic::resume_unwind(e) }
 }

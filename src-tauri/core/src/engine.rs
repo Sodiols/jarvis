@@ -2,7 +2,7 @@
 use crate::{
     ai::{self, Brain},
     config::Config,
-    desktop, input, intent, job, knowledge,
+    desktop, google, input, intent, job, knowledge,
     live::{self, Input, Output},
     record,
     resources::{Monitor, Snapshot},
@@ -61,6 +61,8 @@ pub struct Engine {
     listener: Listener,
     /// Held while the owner's folders are being read.
     reading: Mutex<()>,
+    /// The window each request to an AI is about, from the moment it was accepted until its work begins.
+    pins: Mutex<HashMap<i64, Pin>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -88,6 +90,7 @@ impl Engine {
             running: Mutex::default(),
             listener,
             reading: Mutex::default(),
+            pins: Mutex::default(),
         });
         let weak = Arc::downgrade(&engine);
         thread::spawn(move || announce_reminders(weak));
@@ -209,32 +212,48 @@ impl Engine {
         *lock(&self.desk.eyes) = eyes;
     }
 
-    /// Shows Google the window in use while they talk, for as long as the owner's setting says so.
+    /// Shows Google the window in use while they talk, for as long as the owner's setting says so. The window is watched here
+    /// many times a second; a change is shown at once, or as soon as Google takes the next picture.
     fn share_view(self: &Arc<Self>) {
         /// The most Google accepts.
         const APART: Duration = Duration::from_secs(1);
+        /// For how long after an action he watches where he worked.
+        const AT_WORK: Duration = Duration::from_secs(4);
         let engine = self.clone();
         thread::spawn(move || {
-            let (mut on, mut last, mut sent) = (false, None, std::time::Instant::now() - APART);
+            let (mut on, mut view, mut sent, mut told) = (false, screen::View::default(), std::time::Instant::now() - APART, String::new());
             while lock(&engine.conversation).is_some() {
                 let wanted = { let c = engine.config(); c.screen_live && c.cloud_processing_enabled && !c.automation_paused };
                 if wanted != on {
                     on = wanted;
-                    last = None;
+                    (view, told) = (screen::View::default(), String::new());
                     (engine.listener)(Event::Panel(if on { "sight:on" } else { "sight:off" }));
                 }
-                if on && sent.elapsed() >= APART {
+                if on {
+                    let send = |what: Input| if let Some(way_in) = lock(&engine.conversation).as_ref() { let _ = way_in.send(what); };
+                    let work = lock(&engine.desk.at_work).filter(|(_, at)| at.elapsed() < AT_WORK).map(|(w, _)| w);
+                    let window = work.and_then(|h| desktop::windows().into_iter().find(|w| w.handle == h)).or_else(desktop::active);
+                    let due = sent.elapsed() >= APART;
                     let picture = match lock(&engine.desk.eyes).as_mut() {
-                        Some(eyes) => eyes(),
-                        None => desktop::active().and_then(|w| match screen::glimpse(&w, &mut last) { Ok(screen::Glimpse::New(jpeg)) => Some(jpeg), _ => None }),
+                        Some(eyes) => due.then(eyes).flatten(),
+                        None => window.as_ref().and_then(|w| match view.look(w) { Ok(true) if due => match view.show() { Ok(screen::Glimpse::New(jpeg)) => Some(jpeg), _ => None }, _ => None }),
                     };
+                    // Words aren't limited like pictures, so where they are is known before it is seen.
+                    if let Some(w) = window.filter(|_| lock(&engine.desk.eyes).is_none()).filter(|w| input::off_limits(w).is_none() && !intent::looks_secret(&w.title)) {
+                        let dialog = desktop::in_the_way(w.handle).map_or(String::new(), |d| format!(" A dialog is open there: \"{}\".", d.title));
+                        let place = format!("{} \"{}\".{dialog}", screen::program_name(&w), w.title.chars().take(120).collect::<String>());
+                        if place != told {
+                            if work.is_none() || !dialog.is_empty() { send(Input::Context(format!("[JARVIS] In front of the owner now: {place}"))); }
+                            told = place;
+                        }
+                    }
                     // Asked again, because taking the picture took a moment and the owner may have switched it off meanwhile.
                     if let Some(jpeg) = picture.filter(|_| engine.config().screen_live) {
-                        if let Some(way_in) = lock(&engine.conversation).as_ref() { let _ = way_in.send(Input::Frame(jpeg)); }
+                        send(Input::Frame(jpeg));
+                        sent = std::time::Instant::now();
                     }
-                    sent = std::time::Instant::now();
                 }
-                thread::sleep(Duration::from_millis(120));
+                thread::sleep(if on { view.pause() } else { Duration::from_millis(120) });
             }
             if on {
                 (engine.listener)(Event::Panel("sight:off"));
@@ -376,6 +395,11 @@ impl Engine {
             return Err("JARVIS is paused.".into());
         }
         let tool = tools::find(plan.tool).ok_or("That action does not exist.")?;
+        // The window is the one in front when they asked. A moment later they may be somewhere else already.
+        let mut pin = None;
+        if matches!(plan.tool, "chat" | "job.run") {
+            Pin::aim(&mut pin, request, &self.desk);
+        }
         // Two jobs would fight over the mouse.
         if plan.tool == "job.run" && self.job().is_some() {
             return Err("A job is already running. Stop it first, or wait until it is finished.".into());
@@ -416,6 +440,9 @@ impl Engine {
         let task = self.store.add_task(request, Some((plan.tool, &plan.args, tool.risk.text())), status, origin)?;
         if matches!(plan.tool, "input.set" | "video.find") {
             self.session().tasks.push(task.id);
+        }
+        if let Some(pin) = pin {
+            lock(&self.pins).insert(task.id, pin);
         }
         self.tell(&task);
         if ask && origin == "agent" {
@@ -661,7 +688,7 @@ impl Engine {
         };
         let config = self.config();
         let key = self.google_ready(&config).then(|| secrets::read(&self.key_name())).flatten();
-        let hands = Reach { engine: self, origin: "agent", request: task.request.clone(), seen: Mutex::default(), task: Some(task.id) };
+        let hands = Reach { engine: self, origin: "agent", request: task.request.clone(), seen: Mutex::default(), pin: Mutex::new(lock(&self.pins).remove(&task.id)), task: Some(task.id) };
         let panel = |what: &str| (self.listener)(Event::Panel(what));
         let cx = Context {
             task_id: task.id,
@@ -737,6 +764,27 @@ impl Engine {
         }
         let key = secrets::read(&self.key_name()).ok_or("Add your Google key first.")?;
         live::sample(&key, voice, config.owner_name.trim())
+    }
+
+    /// Something he says, read aloud in his Google voice. Refused, so that Windows' voice says it, when it comes from the
+    /// owner's private things and Google hasn't seen it anyway.
+    pub fn read_aloud(&self, task: Option<i64>, text: &str) -> Result<Vec<u8>, String> {
+        let config = self.config();
+        if !config.own_voice || !self.google_ready(&config) {
+            return Err("His Google voice is off.".into());
+        }
+        if text.trim().is_empty() || text.chars().count() > 1200 || intent::looks_secret(text) {
+            return Err("That isn't read by Google.".into());
+        }
+        if let Some(t) = task.map(|id| self.store.task(id)).transpose()? {
+            // A list of steps can hold anything.
+            let theirs = t.data.as_ref().is_some_and(|d| d["by"] == "google");
+            if !theirs && t.tool.as_deref().is_none_or(|tool| tools::private(tool) || tool == "steps" || tool == "chat") {
+                return Err("That is private, so it stays on this computer.".into());
+            }
+        }
+        let key = secrets::read(&self.key_name()).ok_or("Add your Google key first.")?;
+        google::read_aloud(&self.desk.cloud, &key, &config.google_voice, text.trim())
     }
 
     /// Whether an earlier yes to Google reading documents still counts.
@@ -848,7 +896,7 @@ impl Engine {
             address: live::address(),
             key,
             before: self.store.conversation(config.now().timestamp().as_millisecond() - 30 * 60 * 1000, 6, true)?,
-            names: ["JARVIS", "Google Chrome", "VS Code", "YouTube", "GitHub", "React", "Next.js", "TypeScript", "Tailwind", "Supabase", "Claude Code", "Codex"].map(String::from).to_vec(),
+            names: config.vocabulary(),
             voice: config.google_voice.clone(),
             actions: live::actions(),
             rules: tools::fill(include_str!("live_rules.txt"), &config),
@@ -856,7 +904,7 @@ impl Engine {
         self.share_view();
         let engine = self.clone();
         thread::spawn(move || {
-            let host = LiveHost { hands: Reach { engine: &engine, origin: "live", request: String::new(), seen: Mutex::default(), task: None }, show, spoken: Mutex::default(), course: Mutex::default(), handled: Mutex::default(), looked: Mutex::new(std::time::Instant::now() - Duration::from_secs(9)) };
+            let host = LiveHost { hands: Reach { engine: &engine, origin: "live", request: String::new(), seen: Mutex::default(), pin: Mutex::default(), task: None }, show, spoken: Mutex::default(), course: Mutex::default(), handled: Mutex::default(), looked: Mutex::new(std::time::Instant::now() - Duration::from_secs(9)) };
             let began = std::time::Instant::now();
             let end = live::talk(&setup, &input, &host);
             let day = engine.config().now().date().to_string();
@@ -894,6 +942,12 @@ impl Engine {
                 let pages = task.data.as_ref().and_then(|d| d["sources"].as_array().cloned()).unwrap_or_default();
                 pages.iter().take(6).map(|s| format!("Source: {} {}", s["title"].as_str().unwrap_or(""), s["url"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")
             }
+            (Status::Completed, Some("files.search")) => {
+                let paths = task.data.as_ref().and_then(|d| d["paths"].as_array().cloned()).unwrap_or_default();
+                // Without the rest of the way there, which names the owner's Windows account.
+                let near = |p: &str| { let mut last: Vec<&str> = p.rsplit('\\').take(2).collect(); last.reverse(); last.join("\\") };
+                paths.iter().filter_map(|p| p.as_str()).take(12).map(near).collect::<Vec<_>>().join("\n")
+            }
             (Status::Completed, _) => String::new(),
             _ => task.recovery.clone().unwrap_or_default(),
         };
@@ -904,7 +958,8 @@ impl Engine {
         if self.config().automation_paused {
             return Err("JARVIS is paused. Resume it to continue.".into());
         }
-        self.brain.hear(sound)
+        let config = self.config();
+        self.brain.hear(sound, &config.vocabulary(), config.careful_hearing)
     }
 
     fn finish(&self, task: &Task, status: Status, change: Change) -> Result<Task, String> {
@@ -993,6 +1048,47 @@ fn announce_reminders(engine: Weak<Engine>) {
     }
 }
 
+/// The window an AI's request is about. It stays the same one when the owner goes on to something else meanwhile.
+struct Pin {
+    window: desktop::Window,
+    /// Every window that was there at the last action, to tell a new one of the program from one the owner switched to.
+    known: Vec<isize>,
+    /// The words it was chosen for. In a conversation the next ones may be about another window.
+    request: String,
+    /// Something was just opened, and the request goes on there.
+    opened: Option<intent::Intent>,
+}
+
+impl Pin {
+    /// The window for the next action, or None when there is none.
+    fn aim(slot: &mut Option<Pin>, request: &str, desk: &Desk) -> Option<isize> {
+        let all = desktop::windows();
+        let front = desktop::active();
+        let here = |h: isize| all.iter().find(|w| w.handle == h).cloned();
+        let next = match slot.take() {
+            // Spoken words grow while they are heard, and it was chosen at the first of them.
+            Some(p) if request.starts_with(&p.request) => {
+                // What was opened comes first, even if the owner's own window is back in front.
+                let opened = p.opened.as_ref().and_then(|o| match o.tool {
+                    "app.open" | "app.window" => match desk.apps.choose(o.args["app"].as_str().unwrap_or("")) { desktop::Match::One(app) => desktop::windows_of(&app).into_iter().next(), _ => None },
+                    t if t.starts_with("web.") || t == "video.find" => all.iter().find(|w| input::is_browser(w)).cloned(),
+                    "path.open" => all.iter().find(|w| w.class == "CabinetWClass").cloned(),
+                    _ => None,
+                }.or_else(|| front.clone()));
+                // A new window of the same program belongs to the work; one that was there already is where the owner went.
+                // So does a new one of another program, when it came while the owner's hands were still: a press opened it.
+                let still = || input::owner_active().is_some_and(|idle| idle > Duration::from_secs(2));
+                let grown = front.clone().filter(|f| f.handle != p.window.handle && (desktop::owner(f.handle) == p.window.handle || (!p.known.contains(&f.handle) && (f.pid == p.window.pid || still()))));
+                opened.or(grown).or_else(|| here(p.window.handle)).or_else(|| all.iter().find(|w| w.pid == p.window.pid).cloned())
+            }
+            _ => None,
+        }.or(front)?;
+        let handle = desktop::in_the_way(next.handle).map_or(next.handle, |d| d.handle);
+        *slot = Some(Pin { window: next, known: all.iter().map(|w| w.handle).collect(), request: request.into(), opened: None });
+        Some(handle)
+    }
+}
+
 /// How an AI's requests reach the engine, with who asked and what it has read so far.
 struct Reach<'a> {
     engine: &'a Arc<Engine>,
@@ -1000,6 +1096,7 @@ struct Reach<'a> {
     request: String,
     /// Whether it has read something private, and whether it has read something written by strangers.
     seen: Mutex<(bool, bool)>,
+    pin: Mutex<Option<Pin>>,
     /// The request it works for, when that is one of the listed tasks.
     task: Option<i64>,
 }
@@ -1029,6 +1126,19 @@ impl Reach<'_> {
                 _ => {}
             }
         }
+        // Chosen before anything runs, also for an opening, so that "the window" is still the one the owner spoke about.
+        let aim = Pin::aim(&mut lock(&self.pin), request, &self.engine.desk);
+        if tools::WORKS_IN_A_WINDOW.contains(&plan.tool) && plan.args["window"].is_null() {
+            // A correction finds the window it is about by itself.
+            if let Some(window) = aim.filter(|_| plan.args["correct"] != true) { plan.args["window"] = json!(window); }
+        }
+        if self.origin == "live" {
+            *lock(&self.engine.desk.at_work) = aim.map(|w| (w, std::time::Instant::now()));
+        }
+        let raised = plan.tool == "app.window" && !matches!(plan.args["how"].as_str(), Some("minimize" | "close"));
+        if raised || matches!(plan.tool, "app.open" | "web.open" | "web.search" | "web.play" | "video.find" | "path.open" | "path.latest" | "project.open") {
+            if let Some(pin) = lock(&self.pin).as_mut() { pin.opened = Some(plan.clone()); }
+        }
         let mut seen = lock(&self.seen);
         // A hostile page could tell the AI to put what it knows about the owner into an address. So once it has read both,
         // the owner sees unknown addresses first. Searches go to fixed sites, so they can't carry anything to a stranger.
@@ -1040,7 +1150,7 @@ impl Reach<'_> {
         let leak = seen.0 && seen.1 && address.is_some_and(|url| !web::harmless(&url) && !self.engine.found(&url));
         let screen = matches!(plan.tool, "screen.explain" | "screen.guide");
         let documents = plan.tool == "knowledge.ask";
-        seen.0 |= screen || documents || matches!(plan.tool, "memory.search" | "todo.list" | "project.list" | "project.status" | "project.handover" | "files.search" | "briefing");
+        seen.0 |= tools::private(plan.tool);
         seen.1 |= screen || documents || matches!(plan.tool, "web.read" | "web.research");
         drop(seen);
         self.engine.begin(request, &plan, self.origin, leak || (screen && !config.screen_to_google && !self.engine.may_show()) || (documents && !config.knowledge_to_google && !self.engine.may_lend())).map(|t| t.id)
@@ -1122,6 +1232,13 @@ impl<F: Fn(Output)> LiveHost<'_, F> {
         if owner.is_empty() || course.as_ref().is_some_and(same) || lock(&self.handled).as_ref().is_some_and(|h| h.0 == owner) {
             return;
         }
+        // The first words of something new: it is about the window they are in now, wherever they go while he thinks.
+        let mut pin = lock(&self.hands.pin);
+        if !pin.as_ref().is_some_and(|p| owner.starts_with(&p.request)) {
+            *pin = None;
+            Pin::aim(&mut pin, owner, &self.hands.engine.desk);
+        }
+        drop(pin);
         if owner.len() < 40 && course.is_none() && lock(&self.looked).elapsed() > Duration::from_secs(4) {
             *lock(&self.looked) = std::time::Instant::now();
             self.hands.engine.look_ahead();

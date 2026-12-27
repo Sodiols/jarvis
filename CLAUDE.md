@@ -7,6 +7,8 @@
 - Google works the same way, spoken (`core/src/live.rs`) and typed (`core/src/google.rs`), through `engine::Reach`. Google-only actions are in `live_tools.json`. Test it with a pretend server, never with the owner's key.
 - `verify` returns `seen` only for the outcome itself. Everything else is `unsure`, with words that say so. Never turn "could not verify" into "done", and never retry after `Token::touch`.
 - Everything sent to another program goes through `Turn` in `input.rs`. Values are changed with `input.set` (`adjust.rs`).
+- An AI's action gets its window from `Pin` in `engine.rs`. A new tool that works in a window goes into `WORKS_IN_A_WINDOW`; one that shows the owner's own things into `private`.
+- A new setting goes into `NEWER` in `config.rs`, or V7 starts in observer mode. `tests/turns.e2e.mjs` checks it with the real V7.
 - What the owner's words mean for the work at hand is read in `session.rs`, by grammar and not by example phrases. Voice and typing both use it.
 - Everything JARVIS says or writes is in English.
 - A new ability is one entry in `TOOLS` plus an `execute` and a `verify` arm in `core/src/tools.rs`, a phrase in `intent.rs`, and a test. Nothing may run outside `Engine::submit`; speech recognition (`Engine::hear`) only returns text.

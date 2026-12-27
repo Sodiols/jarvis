@@ -16,6 +16,7 @@ pub mod mirror;
 pub mod projects;
 pub mod record;
 pub mod resources;
+pub mod runs;
 pub mod screen;
 pub mod secrets;
 pub mod session;

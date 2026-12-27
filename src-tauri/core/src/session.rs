@@ -16,6 +16,8 @@ pub struct Item {
     /// Before the request that is being carried out or corrected.
     pub before: String,
     pub target: String,
+    /// Asked for as "ten less", not as "20".
+    pub step: bool,
     /// Read back after the change. None while nobody knows whether it arrived.
     pub seen: Option<String>,
     /// Whether the change was sent off.
@@ -115,6 +117,12 @@ impl Session {
     fn change(&self, text: &str) -> Option<Heard> {
         let known = self.recent_edit().filter(|_| !self.starting);
         let (mut set, mut keep, mut correct) = (Vec::<Value>::new(), Vec::<String>::new(), false);
+        let (whole, corrects) = lead(text);
+        if let Some((mut set, correct)) = put_right(&whole, corrects, corrects && !bare(text).contains("make that"), known) {
+            // What replaces a step counts from where that step began.
+            set.iter_mut().filter(|c| correct && c.get("by").is_some()).for_each(|c| c["from"] = json!("before"));
+            return Some(Heard::Set(json!({ "set": set, "keep": [], "window": known?.window }), correct));
+        }
         for (i, clause) in clauses(text).iter().enumerate() {
             let (rest, corrects) = lead(clause);
             correct |= corrects;
@@ -125,6 +133,14 @@ impl Session {
                 keep.extend(names);
                 continue;
             }
+            // "Change the width to 1200 but keep the height": the wish to keep something is clear next to a change.
+            if let Some(names) = rest.strip_prefix("keep the ").filter(|n| !set.is_empty() && n.split(' ').count() <= 3 && number(n).is_none()) {
+                keep.push(names.to_string());
+                continue;
+            }
+            // Between the names of a list there is a comma, which is gone by now.
+            let listed = clause.contains(", ").then(|| lead(&clause.replace(", ", " and ")).0).filter(|l| l.contains(" and "));
+            let rest = plainer(&listed.unwrap_or(rest));
             // A fragment such as "five down" only means something next to a change that is already known.
             set.extend(one_change(&rest, (known.is_some() || self.named.as_ref().is_some_and(|n| fresh(&n.1))) && (correct || i > 0 || rest.split(' ').count() <= 4), known, !set.is_empty())?);
         }
@@ -210,7 +226,7 @@ fn halt(text: &str) -> Option<Heard> {
     let said = ["please ", "okay ", "ok ", "jarvis ", "hey ", "no "].iter().fold(said, |s, p| s.strip_prefix(p).map(String::from).unwrap_or(s));
     match said.trim_end_matches(" please").trim_end_matches(" jarvis") {
         "stop" | "stop it" | "stop that" | "stop this" | "stop now" | "cancel" | "cancel it" | "cancel that" | "cancel this" | "never mind" | "nevermind" | "forget it" | "don't do that" | "don't" | "abort" => Some(Heard::Stop),
-        "pause" | "pause it" | "pause that" | "wait" | "hold on" | "wait a moment" | "wait a second" | "hold it" | "one moment" => Some(Heard::Pause),
+        "pause" | "pause it" | "pause that" | "wait" | "hold on" | "wait a moment" | "wait a second" | "wait a minute" | "hold it" | "one moment" | "one second" | "one sec" | "just a second" | "just a moment" | "hang on" | "hang on a second" | "hang on a minute" | "hang on a moment" | "hold on a second" | "hold up" => Some(Heard::Pause),
         "resume" | "resume it" | "continue" | "go on" | "carry on" | "keep going" | "go ahead and continue" | "you can continue" => Some(Heard::Resume),
         _ => None,
     }
@@ -242,7 +258,76 @@ fn bare(text: &str) -> String {
 
 const DOWN: &[&str] = &["lower", "decrease", "reduce", "drop", "dim", "shrink", "down", "less", "fewer"];
 const UP: &[&str] = &["raise", "increase", "boost", "bump", "lift", "up", "more", "higher"];
-const SET: &[&str] = &["set", "change", "make", "put", "turn", "adjust", "move", "bring", "take", "pull", "push", "have"];
+const SET: &[&str] = &["set", "change", "make", "put", "turn", "adjust", "move", "bring", "take", "pull", "push", "have", "knock", "crank", "nudge", "dial", "slide", "tone", "ease"];
+
+/// Says the same in the few forms the rest of the grammar knows: "take 15 off the exposure" is "lower the exposure by 15".
+fn plainer(rest: &str) -> String {
+    let words: Vec<&str> = rest.split(' ').collect();
+    let first = words[0];
+    let join = |w: &[&str]| w.join(" ");
+    if ["take", "knock", "shave", "cut"].contains(&first) {
+        if let Some(i) = words.iter().position(|w| *w == "off").filter(|i| *i > 1 && number(&join(&words[1..*i])).is_some() && words.len() > i + 1) {
+            let name = if words[i + 1] == "of" { &words[i + 2..] } else { &words[i + 1..] };
+            return format!("lower {} by {}", join(name), join(&words[1..i]));
+        }
+    }
+    if first == "add" {
+        if let Some(i) = words.iter().position(|w| *w == "to").filter(|i| *i > 1 && number(&join(&words[1..*i])).is_some() && words.len() > i + 1) {
+            return format!("raise {} by {}", join(&words[i + 1..]), join(&words[1..i]));
+        }
+    }
+    for says in [" should be ", " needs to be ", " has to be ", " must be "] {
+        if let Some((name, value)) = rest.split_once(says).filter(|(n, v)| number(v.trim_end_matches(" percent").trim_start_matches("at ")).is_some() && !["i", "you", "we", "they", "he", "she", "there"].contains(n)) {
+            return format!("set {name} to {}", value.trim_start_matches("at "));
+        }
+    }
+    rest.to_string()
+}
+
+/// What the last change did to its one control, to do the same again or something else instead: "ten less", or "20".
+fn done_before(known: Option<&Edit>, n: Option<f64>) -> Option<(&Item, Value)> {
+    let [item] = known?.items.as_slice() else { return None };
+    if !item.step {
+        return Some((item, json!({ "to": n.map_or(item.target.clone(), trim) })));
+    }
+    let by = number(&item.target)? - number(&item.before)?;
+    Some((item, json!({ "by": n.map_or(by, |n| n * by.signum()), "from": null })))
+}
+
+/// Corrections that name what was wrong: "not ten, twelve", "I said five", "exposure, not contrast", "the same for exposure".
+fn put_right(rest: &str, correct: bool, amount: bool, known: Option<&Edit>) -> Option<(Vec<Value>, bool)> {
+    let with = |control: &str, mut change: Value| { change["control"] = json!(control); change };
+    let name = |t: &str| { let t = t.trim().trim_start_matches("the ").to_string(); (!t.is_empty() && t.split(' ').count() <= 3 && number(&t).is_none()).then_some(t) };
+    for start in ["same for ", "the same for ", "do the same for ", "same thing for ", "do the same with ", "the same with ", "do the same to "] {
+        if let Some(other) = rest.strip_prefix(start).and_then(name) {
+            return Some((vec![with(&other, done_before(known, None)?.1)], false));
+        }
+    }
+    if ["undo that", "undo it", "undo this", "undo your change", "undo the last change", "undo what you did"].contains(&rest) {
+        // Only right after it. Later they may mean something they did themselves.
+        let edit = known.filter(|e| e.at.elapsed() < Duration::from_secs(180))?;
+        return Some((edit.items.iter().map(|i| json!({ "control": i.control, "to": i.before })).collect(), false));
+    }
+    // After "lower it by ten", a bare "no, five" is five less. "Make it five" names a value.
+    if let Some(said) = rest.strip_prefix("i said ").and_then(number).or_else(|| number(rest).filter(|_| amount && known.is_some_and(|e| e.items.len() == 1 && e.items[0].step))) {
+        let (item, change) = done_before(known, Some(said))?;
+        return Some((vec![with(&item.control, change)], true));
+    }
+    if let Some(both) = rest.strip_prefix("not ") {
+        let words: Vec<&str> = both.split(' ').filter(|w| *w != "but").collect();
+        let cut = (1..words.len()).find(|i| number(&words[..*i].join(" ")).is_some() && number(&words[*i..].join(" ")).is_some())?;
+        let (wrong, right) = (number(&words[..cut].join(" "))?, number(&words[cut..].join(" "))?);
+        let (item, change) = done_before(known, Some(right))?;
+        // The wrong number has to be the one that was used, or they mean something else.
+        let used = if item.step { (number(&item.target)? - number(&item.before)?).abs() } else { number(&item.target)? };
+        return ((used - wrong.abs()).abs() < 0.0005).then(|| (vec![with(&item.control, change)], true));
+    }
+    if let Some((right, wrong)) = rest.split_once(" not ").filter(|_| correct) {
+        let (item, change) = done_before(known, None)?;
+        return (name(wrong)?.eq_ignore_ascii_case(&item.control)).then(|| Some((vec![json!({ "control": item.control, "to": item.before }), with(&name(right)?, change)], true)))?;
+    }
+    None
+}
 
 /// Where one part of a request ends and the next begins.
 fn clauses(text: &str) -> Vec<String> {
@@ -287,7 +372,7 @@ fn lead(text: &str) -> (String, bool) {
     let (mut rest, mut correct) = (bare(text), false);
     loop {
         let before = rest.len();
-        for (words, corrects) in [("actually", true), ("no", true), ("wait", true), ("sorry", true), ("i mean", true), ("i meant", true), ("instead", true), ("rather", true), ("on second thought", true), ("make that", true), ("hmm", false), ("um", false), ("uh", false), ("well", false), ("ok", false), ("okay", false),
+        for (words, corrects) in [("actually", true), ("no", true), ("nah", true), ("nope", true), ("wait", true), ("sorry", true), ("i mean", true), ("i meant", true), ("instead", true), ("rather", true), ("on second thought", true), ("make that", true), ("hmm", false), ("um", false), ("uh", false), ("well", false), ("ok", false), ("okay", false),
             ("hey", false), ("jarvis", false), ("please", false), ("can you", false), ("could you", false), ("would you", false), ("will you", false), ("i want you to", false), ("i'd like you to", false), ("now", false), ("and", false), ("but", false), ("then", false), ("also", false), ("let's", false)] {
             if let Some(more) = rest.strip_prefix(words).filter(|m| m.is_empty() || m.starts_with(' ')) {
                 rest = more.trim().to_string();
@@ -376,6 +461,12 @@ fn one_change(rest: &str, fragment: bool, known: Option<&Edit>, goes_on: bool) -
     if let Some(sizes) = size(&words, known) {
         return Some(sizes);
     }
+    // "Double the size", and not "double click" or "double check".
+    if let ([times @ ("halve" | "double"), name @ ..], true) = (words.as_slice(), from.is_null() && ["the", "it", "that", "its"].contains(words.get(1).unwrap_or(&""))) {
+        let name: Vec<&str> = name.iter().copied().filter(|w| *w != "the").collect();
+        let it = matches!(name.as_slice(), ["it"] | ["that"]);
+        return (!name.is_empty() && name.len() <= 3 && !name.iter().any(|w| NEVER.contains(w) && !it)).then(|| vec![json!({ "control": if it { Value::Null } else { json!(name.join(" ")) }, "times": if *times == "halve" { 0.5 } else { 2.0 } })]);
+    }
     let (at, long, n) = only_number(&words)?;
     let (head, tail) = (&words[..at], &words[at + long..]);
     let another = head.iter().chain(tail).any(|w| ["another", "further", "extra", "again"].contains(w));
@@ -409,8 +500,15 @@ fn one_change(rest: &str, fragment: bool, known: Option<&Edit>, goes_on: bool) -
     let name: Vec<&str> = name.iter().copied().filter(|w| !["the", "its", "my", "value", "level", "of"].contains(w)).collect();
     let control = match name.as_slice() {
         [] | ["it"] | ["that"] | ["this"] | ["them"] => Value::Null,
-        some if some.len() <= 4 && !some.iter().any(|w| ["it", "that", "this", "timer", "alarm", "reminder", "volume", "sound", "file", "files", "window", "for", "in", "on", "with", "and"].contains(w)) => json!(some.join(" ")),
-        _ => return None,
+        some if some.len() <= 4 && !some.iter().any(|w| NEVER.contains(w)) => json!(some.join(" ")),
+        // Several at once: "brightness and contrast to zero".
+        some => {
+            let names: Vec<&[&str]> = some.split(|w| *w == "and").collect();
+            if !(2..=5).contains(&names.len()) || !names.iter().all(|n| (1..=3).contains(&n.len()) && !n.iter().any(|w| NEVER.contains(w))) {
+                return None;
+            }
+            json!(names.iter().map(|n| n.join(" ")).collect::<Vec<_>>())
+        }
     };
     // "Set the contrast 25" and "make it 25" name the value itself.
     let change = match dir {
@@ -419,8 +517,14 @@ fn one_change(rest: &str, fragment: bool, known: Option<&Edit>, goes_on: bool) -
         _ if from.is_null() => json!({ "control": control, "to": trim(n) }),
         _ => return None,
     };
-    Some(vec![change])
+    Some(match change["control"].as_array() {
+        Some(names) => names.iter().map(|n| { let mut c = change.clone(); c["control"] = n.clone(); c }).collect(),
+        None => vec![change],
+    })
 }
+
+/// Words that are in no control's name when somebody says it. A sentence with one of them is about something else.
+const NEVER: &[&str] = &["it", "that", "this", "timer", "alarm", "reminder", "volume", "sound", "file", "files", "window", "for", "in", "on", "with", "and", "list", "cart", "basket", "calendar", "order", "group", "folder", "what", "than", "if", "when", "my", "your"];
 
 /// "Make this design 1080 by 1350", "make it square at 1080".
 fn size(words: &[&str], known: Option<&Edit>) -> Option<Vec<Value>> {
@@ -442,7 +546,8 @@ fn size(words: &[&str], known: Option<&Edit>) -> Option<Vec<Value>> {
         (rest.len() > i + 2 && ["by", "x", "times"].contains(&rest[i + 1])).then(|| Some((i, number(x)?, number(rest[i + 2])?, 3)))?
     })?;
     let clean = rest[..at].iter().chain(&rest[at + long..]).all(|w| plain(&w));
-    ((verb || sized) && clean && w >= 1.0 && h >= 1.0).then(|| pair(w, h))?
+    // "9 by 16" is a shape, not a size. What that is in pixels depends on what is there.
+    ((verb || sized) && clean && w.max(h) > 40.0 && w >= 1.0 && h >= 1.0).then(|| pair(w, h))?
 }
 
 /// A number the way programs write it: 25, not 25.0.
@@ -468,10 +573,30 @@ fn video(text: &str, known: Option<&Value>) -> Option<(Value, bool)> {
         wishes(&words[cut..], topic, &mut args)?;
         return (!topic.is_empty()).then_some((args, false));
     }
+    // "Find me a short clip about colour grading, nothing over 5 minutes": the wishes say that a choice is meant.
+    let words: Vec<&str> = rest.split(' ').collect();
+    let asks = ["find", "get", "show", "play", "search", "look", "put", "pick", "choose"].contains(&words[0]);
+    if let Some(noun) = words.iter().position(|w| ["video", "videos", "tutorial", "tutorials", "clip", "clips"].contains(w)).filter(|i| asks && *i < 8 && words.get(i + 1).is_some_and(|w| ["about", "on", "of", "for"].contains(w)) && words.len() > i + 2) {
+        let mut args = json!({ "pick": "first" });
+        let before: Vec<&str> = words[1..noun].iter().copied().filter(|w| !["me", "for", "on", "up", "a", "the", "an", "some", "quick", "nice", "youtube"].contains(w)).map(|w| if w == "short" { "shortest" } else { w }).collect();
+        let mut wished = if before.is_empty() { Some(false) } else { wishes(&before, "", &mut args) }?;
+        let about = &words[noun + 2..];
+        let mut topic = about;
+        if let Some((cut, found)) = (1..about.len()).find_map(|cut| { let mut a = args.clone(); wishes(&about[cut..], "", &mut a).filter(|any| *any).map(|_| (cut, a)) }) {
+            (topic, args, wished) = (&about[..cut], found, true);
+        }
+        let topic = topic.join(" ");
+        let topic = [" and", " but", " that's", " that is", " which is"].iter().fold(topic.as_str(), |t, end| t.trim_end_matches(end));
+        if !wished || topic.is_empty() {
+            return None;
+        }
+        // A tutorial is more than its subject.
+        args["topic"] = json!(if words[noun].starts_with("tutorial") { format!("{topic} tutorial") } else { topic.to_string() });
+        return Some((args, false));
+    }
     let known = known?;
     let mut args = known.clone();
     let topic = known["topic"].as_str().unwrap_or("").to_string();
-    let words: Vec<&str> = rest.split(' ').collect();
     // Without a word like "actually" it must at least begin like a wish.
     let begins = correct || ["only", "just", "make", "the", "in", "under", "not"].contains(&words[0]);
     (begins && wishes(&words, &topic, &mut args)? && args != *known).then_some((args, true))
@@ -492,7 +617,9 @@ fn wishes(words: &[&str], topic: &str, args: &mut Value) -> Option<bool> {
         } else if let Some((skip, key)) = match (w, next(1)) {
             ("under" | "below" | "within", _) => Some((1, "under")),
             ("less" | "shorter", "than") => Some((2, "under")),
-            ("no", "longer") if next(2) == "than" => Some((3, "under")),
+            ("no" | "not" | "nothing", "longer" | "more") if next(2) == "than" => Some((3, "under")),
+            ("no" | "not" | "nothing", "over" | "above") => Some((2, "under")),
+            ("no" | "not" | "nothing", "under" | "below") => Some((2, "over")),
             ("at", "most") => Some((2, "under")),
             ("over", _) => Some((1, "over")),
             ("longer" | "more", "than") => Some((2, "over")),
@@ -521,7 +648,7 @@ mod tests {
     use super::*;
 
     fn session() -> Session {
-        let item = Item { control: "Contrast".into(), original: "30".into(), before: "30".into(), target: "20".into(), seen: Some("20".into()), sent: true };
+        let item = Item { control: "Contrast".into(), original: "30".into(), before: "30".into(), target: "20".into(), step: true, seen: Some("20".into()), sent: true };
         Session { edit: Some(Edit { window: 7, pid: 1, object: None, items: vec![item], at: Instant::now() }), ..Session::default() }
     }
 
@@ -578,7 +705,7 @@ mod tests {
         let mut s = Session::default();
         let (args, _) = set(&s, "Make this design 1080 by 1350.").unwrap();
         assert_eq!(args["set"], json!([{"control": "width", "to": "1080"}, {"control": "height", "to": "1350"}]));
-        let item = |c: &str, t: &str| Item { control: c.into(), original: "1".into(), before: "1".into(), target: t.into(), seen: None, sent: false };
+        let item = |c: &str, t: &str| Item { control: c.into(), original: "1".into(), before: "1".into(), target: t.into(), step: false, seen: None, sent: false };
         s.edit = Some(Edit { window: 7, pid: 1, object: None, items: vec![item("Width", "1080"), item("Height", "1350")], at: Instant::now() });
         for text in ["Actually, make it square at 1080.", "actually make it 1080x1080", "no, square"] {
             let (args, correct) = set(&s, text).unwrap_or_else(|| panic!("{text}"));

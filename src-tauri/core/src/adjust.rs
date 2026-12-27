@@ -91,6 +91,28 @@ fn fill(h: HWND, text: &str) -> bool {
     send(0xB1, 0, -1) && send(0xC2, 1, text.as_ptr() as isize) && send(WM_KILLFOCUS, 0, 0)
 }
 
+/// Gives a field its whole new text without the keyboard. False when it can't take it that way, and then nothing was sent.
+pub(crate) fn give(e: &IUIAutomationElement, text: &str, touch: impl Fn() -> Result<(), Fail>) -> Result<bool, Fail> {
+    unsafe {
+        let class = e.CurrentClassName().unwrap_or_default().to_string().to_lowercase();
+        if let Some(h) = e.CurrentNativeWindowHandle().ok().filter(|h| !h.is_invalid()).filter(|_| class == "edit" || class.contains(".edit.") || class.starts_with("richedit")) {
+            if GetWindowLongW(h, GWL_STYLE) & 0x800 != 0 {
+                return Ok(false);
+            }
+            touch()?;
+            return Ok(fill(h, text));
+        }
+        // Other toolkits may show a value given this way without having taken it.
+        let takes = e.CurrentFrameworkId().is_ok_and(|f| ["Chrome", "Win32", "WinForm"].contains(&f.to_string().as_str()));
+        let Ok(value) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return Ok(false) };
+        if !takes || !value.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool()) {
+            return Ok(false);
+        }
+        touch()?;
+        Ok(value.SetValue(&text.into()).is_ok())
+    }
+}
+
 fn written(h: HWND) -> Option<String> {
     let mut text = [0u16; 4096];
     let mut n = 0usize;
@@ -264,6 +286,15 @@ fn again(window: &Window, name: &str, drawn_too: bool, cx: &Context) -> Option<S
 pub fn set(args: &Value, cx: &Context) -> Result<Output, Fail> {
     let _pixels = Pixels::real();
     let _com = Com::start(COINIT_MULTITHREADED);
+    // "Actually, five" is about the change just made, also when the owner is somewhere else by now.
+    let mut named = args.clone();
+    if args["correct"] == true && args["window"].is_null() && args["unstarted"] != true {
+        let last = cx.desk.session.lock().unwrap_or_else(|e| e.into_inner()).recent_edit().map(|e| (e.window, e.pid));
+        if let Some((w, _)) = last.filter(|(w, pid)| desktop::windows().iter().any(|x| x.handle == *w && x.pid == *pid)) {
+            named["window"] = json!(w);
+        }
+    }
+    let args = &named;
     let window = working_window(args)?;
     if must_ask(args, cx, "change a value", Harm::None) {
         return Ok(ask_first("input.set", args, &window, None));
@@ -351,6 +382,7 @@ fn once(args: &Value, window: &Window, cx: &Context) -> Result<Output, Fail> {
             _ => &value,
         }.clone();
         let target = match (want["by"].as_f64(), want["to"].as_str()) {
+            _ if want["times"].is_f64() => trim(figure(&base).ok_or_else(|| Fail::Ask(format!("{real} says \"{value}\", which isn't a number."), "Tell me the exact value.".into()))? * want["times"].as_f64().unwrap_or(1.0)),
             (Some(by), _) => trim(figure(&base).ok_or_else(|| Fail::Ask(format!("{real} says \"{value}\", which isn't a number I can count from."), "Tell me the exact value.".into()))? + by),
             (None, Some(to)) => to.to_string(),
             _ => return Err(Fail::Ask(format!("I don't know what {real} should become."), "Say the value.".into())),
@@ -361,7 +393,7 @@ fn once(args: &Value, window: &Window, cx: &Context) -> Result<Output, Fail> {
             }
         }
         let before = if correct && args["unstarted"] != true { past.map_or(&value, |p| &p.before) } else { &value }.clone();
-        items.push(Item { control: real.clone(), original: past.map_or(value.clone(), |p| p.original.clone()), before, target: target.clone(), seen: None, sent: false });
+        items.push(Item { control: real.clone(), original: past.map_or(value.clone(), |p| p.original.clone()), before, target: target.clone(), step: want["by"].is_number(), seen: None, sent: false });
         changes.push(Change { name: real, was: value, target, drawn: is_drawn });
     }
 

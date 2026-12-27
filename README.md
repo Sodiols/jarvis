@@ -69,7 +69,7 @@ Answers are spoken and written; Settings, Voice can switch to only one of them. 
 
 - **Explanations with drawings.** "Visually explain how a black hole works" opens a panel that draws it while he talks: flowcharts, mind maps, timelines, charts, graphs, sketches and models that turn. Ask for changes: "add another step", "make it simpler". Click a part to go deeper.
 - **Things without a name.** He finds buttons and icons by looking at the window, after you allow it, and asks when he can't tell what one does.
-- **Long jobs** across programs and tabs, with a plan you can watch. They wait while you use the mouse or keyboard.
+- **Long jobs** across programs and tabs, with a plan you can watch. He works behind your window where the program allows it, and otherwise waits until you pause. Change one while it runs: "change the job: only the first ten".
 
 ## With your hands
 
@@ -84,7 +84,7 @@ JARVIS looks in `D:\sayem\jarvis-ai` (about 3.6 GB). Without them it still works
 | File | Source | Licence |
 |---|---|---|
 | `models\gemma-4-E2B_q4_0-it.gguf` | [google/gemma-4-E2B-it-qat-q4_0-gguf](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) | Apache 2.0 |
-| `models\ggml-base-q5_1.bin` (used), `ggml-small-q5_1.bin` (slower, more accurate) | [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) | MIT |
+| `models\ggml-base-q5_1.bin` (used), `ggml-small-q5_1.bin` (for "Listen more carefully": slower, more accurate) | [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) | MIT |
 | `llama\` | [llama.cpp](https://github.com/ggml-org/llama.cpp) build b13368, Windows CPU | MIT |
 | `whisper\` | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) build b5907, Windows x64 | MIT |
 

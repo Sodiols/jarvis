@@ -114,55 +114,15 @@ fn own_actions() -> Vec<Value> {
     ]
 }
 
-/// Actions that need the owner's screen, mouse or keyboard.
-fn hands_on(name: &str) -> bool {
-    matches!(name, "press_button" | "type_text" | "press_key" | "use_mouse" | "select_text" | "open_app" | "open_site" | "search_web" | "arrange_window" | "look_at_screen" | "point_at" | "open_folder" | "open_latest" | "open_project")
+/// Actions that bring a new window to the front.
+fn opens(name: &str) -> bool {
+    matches!(name, "open_app" | "open_site" | "search_web" | "play" | "choose_video" | "open_folder" | "open_latest" | "open_project")
 }
 
-/// Keeps out of the owner's way: waits until they have let go of the mouse and keyboard, then works in the job's own
-/// window, and gives the owner theirs back.
-struct Place {
-    window: Option<isize>,
-}
-
-impl Place {
-    fn enter(&self, cx: &Context, state: &State) -> Result<Option<Window>, Fail> {
-        const LET_GO: Duration = Duration::from_millis(1300);
-        let began = Instant::now();
-        let mut said = false;
-        while input::owner_active().is_some_and(|idle| idle < LET_GO) {
-            cx.token.check()?;
-            cx.token.hold()?;
-            if !said && began.elapsed() > Duration::from_secs(2) {
-                (cx.progress)("waiting until you let go of the mouse and keyboard".into());
-                said = true;
-            }
-            sleep(Duration::from_millis(120));
-        }
-        cx.token.spare(began.elapsed());
-        if said {
-            (cx.progress)(state.now.clone());
-        }
-        let front = desktop::active();
-        let Some(own) = self.window.and_then(|h| desktop::windows().into_iter().find(|w| w.handle == h)) else { return Ok(None) };
-        if front.as_ref().is_some_and(|f| f.handle == own.handle) {
-            return Ok(None);
-        }
-        desktop::focus(&own);
-        Ok(front)
-    }
-
-    fn leave(&mut self, was: Option<Window>, opened: bool) {
-        if let Some(now) = desktop::active() {
-            if opened || self.window.is_none() || was.as_ref().is_none_or(|w| w.handle != now.handle) {
-                self.window = Some(now.handle);
-            }
-        }
-        // Only when the owner was somewhere else, and not when the job has just opened something they may want to see.
-        if let Some(theirs) = was.filter(|w| Some(w.handle) != self.window) {
-            desktop::focus(&theirs);
-        }
-    }
+/// Whether the owner is busy in the window in front.
+fn busy() -> Option<Window> {
+    const LATELY: Duration = Duration::from_secs(20);
+    desktop::active().filter(|w| w.handle == desktop::front() && input::owner_active().is_some_and(|idle| idle < LATELY))
 }
 
 pub fn run(args: &Value, cx: &Context) -> Result<Output, Fail> {
@@ -177,7 +137,6 @@ pub fn run(args: &Value, cx: &Context) -> Result<Output, Fail> {
     (cx.keep)(&json!(s));
     let rules = format!("{}\n\n{}", fill(include_str!("google_rules.txt"), &cx.config), fill(include_str!("job_rules.txt"), &cx.config));
     let actions: Vec<Value> = google_actions().into_iter().filter(|a| !matches!(a["name"].as_str(), Some("start_job" | "job_control" | "stop_everything" | "panel" | "guide_me"))).chain(own_actions()).collect();
-    let mut place = Place { window: desktop::active().map(|w| w.handle) };
     let mut repeats = Repeats::default();
     // An action that was cut off counts as tried, so it isn't repeated before somebody has looked.
     let mut did = Ledger(s.doing.iter().map(|(name, args)| Did { what: Ledger::key(name, args), result: String::new(), status: Status::Unverified, effect: true }).collect());
@@ -285,7 +244,7 @@ pub fn run(args: &Value, cx: &Context) -> Result<Output, Fail> {
                         s.now = describe(name, args);
                         s.doing = Some((name.to_string(), args.clone()));
                         (cx.keep)(&json!(s));
-                        let (result, status, effect) = act(name, args, &mut place, &s, cx)?;
+                        let (result, status, effect) = act(name, args, &s, cx)?;
                         s.doing = None;
                         match status {
                             Status::Completed => { trouble = 0; s.saw = format!("{}: {}", describe(name, args), truth::plain(&result).chars().take(160).collect::<String>()); }
@@ -317,20 +276,26 @@ pub fn run(args: &Value, cx: &Context) -> Result<Output, Fail> {
 }
 
 /// Does one action, with a second try for things that only needed a moment.
-fn act(name: &str, args: &Value, place: &mut Place, s: &State, cx: &Context) -> Result<(String, Status, bool), Fail> {
+fn act(name: &str, args: &Value, s: &State, cx: &Context) -> Result<(String, Status, bool), Fail> {
     let mut tries = 0;
     loop {
-        let was = if hands_on(name) { place.enter(cx, s)? } else { None };
+        // The engine keeps the job in its own window, and only takes the owner's place in front when a step can't do without.
+        let theirs = opens(name).then(busy).flatten();
         let (result, status, effect) = match cx.hands.act(name, args) {
             Ok(id) => {
-                let result = google::wait(cx.hands, id, cx.token)?.0;
+                let mut said = false;
+                let result = google::wait(cx.hands, id, cx.token, &mut || if input::waits() != said {
+                    said = !said;
+                    (cx.progress)(if said { format!("waiting until you pause, because {} needs the mouse or keyboard", s.now) } else { s.now.clone() });
+                })?.0;
                 let (status, effect) = cx.hands.ended(id);
                 (result, status, effect)
             }
             Err(why) => (format!("Not done. {why}"), Status::Failed, false),
         };
-        if hands_on(name) {
-            place.leave(was, matches!(name, "open_app" | "open_site" | "search_web" | "open_folder" | "open_latest" | "open_project"));
+        // What the job opened comes to the front by itself. Somebody who is working there gets their window back.
+        if let Some(theirs) = theirs.filter(|w| w.handle != desktop::front()) {
+            desktop::focus(&theirs);
         }
         // Pages and windows are often just late. "Not done" means nothing was sent, so trying again can't do it twice.
         let late = ["can't find", "couldn't bring", "no window", "No text field", "took too long", "reach"].iter().any(|w| result.contains(w));
