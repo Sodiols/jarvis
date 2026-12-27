@@ -26,6 +26,8 @@ const NATIVE = `Add-Type -ReferencedAssemblies System.Drawing 'using System; usi
   public static string Color(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b)) { g.CopyFromScreen(x, y, 0, 0, new Size(1, 1)); var c = b.GetPixel(0, 0); return c.R + "," + c.G + "," + c.B; } }
   public static void Shot(int x, int y, int w, int h, string to) { SetProcessDpiAwarenessContext((IntPtr)(-4)); using (var b = new Bitmap(w, h)) using (var g = Graphics.FromImage(b)) { g.CopyFromScreen(x, y, 0, 0, new Size(w, h)); b.Save(to); } }
   public static void Mouse(int x, int y) { SetProcessDpiAwarenessContext((IntPtr)(-4)); SetCursorPos(x, y); }
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  public static bool Front(uint pid) { IntPtr it = IntPtr.Zero; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) { it = h; return false; } return true; }, IntPtr.Zero); keybd_event(0x12, 0, 0, UIntPtr.Zero); SetForegroundWindow(it); keybd_event(0x12, 0, 2, UIntPtr.Zero); System.Threading.Thread.Sleep(300); return it != IntPtr.Zero && GetForegroundWindow() == it; }
   [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint m, uint k); [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
   public static bool Free(uint mods, uint key) { var ok = RegisterHotKey(IntPtr.Zero, 7, mods, key); if (ok) UnregisterHotKey(IntPtr.Zero, 7); return ok; }
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int hh, uint f);
@@ -51,7 +53,7 @@ async function attach(page) {
   const js = async (expression) => { const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? JSON.stringify(r.exceptionDetails.exception?.value) ?? r.exceptionDetails.text); return r.result?.value; };
   return { cdp, js, errors, id: page.id };
 }
-const page = async (part, ms) => attach(await until(`the page ${part}`, async () => (await pages()).find((p) => (part ? p.url.includes(part) : !p.url.includes("?"))), ms));
+const page = async (part, ms) => attach(await until(`the page ${part}`, async () => (await pages()).find((p) => (part ? p.url.includes(part) : p.url.endsWith("tauri.localhost/"))), ms));
 const press = async (p, x, y, kind = "left") => { for (const type of ["mousePressed", "mouseReleased"]) await p.cdp("Input.dispatchMouseEvent", { type, x, y, button: kind, clickCount: 1 }); };
 
 try {
@@ -130,8 +132,10 @@ try {
   assert.equal(spawnSync("C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe", ["/nologo", "/target:winexe", `/out:${program}`, source]).status, 0);
   practice = spawn(program, { stdio: "ignore" });
   await until("the practice window", () => windows(practice.pid)[0]);
-  await sleep(400);
-  await ask("float this window");
+  // "This window" must be the practice window. Whatever else is open belongs to the owner: never pictured, never clicked.
+  assert.equal(native(`[W]::Front(${practice.pid})`), "True", "the practice window did not come to the front");
+  const floated = await ask("float this window");
+  assert.equal(floated.data?.title?.toLowerCase(), "live", "another window was floated");
   const live = await page("?panel");
   await until("the live view", () => live.js(`!!document.querySelector('[data-testid=live]')`));
   await ask("put it on the right");
@@ -290,7 +294,7 @@ try {
     };
     const change = async (c) => { const config = await invoke("change_config", { change: c }); await small.js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'config', payload: ${JSON.stringify(config)} })`); };
     const gone = (part) => until(`${part} to close`, async () => !(await pages()).some((p) => p.url.includes(part)));
-    await until("the command center", async () => (await pages()).some((p) => !p.url.includes("?")));
+    await until("the command center", async () => (await pages()).some((p) => p.url.endsWith("tauri.localhost/")));
     if (part("8")) await cost("command center open");
     await (await page("", 5000)).js("window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })").catch(() => {});
     await sleep(9000);

@@ -91,7 +91,7 @@ async function launch() {
     stdio: "ignore",
   });
   const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page" && t.webSocketDebuggerUrl);
-  const main = await attach(app, await until("the window", async () => (await pages()).find((t) => !t.url.includes("companion"))));
+  const main = await attach(app, await until("the window", async () => (await pages()).find((t) => t.url.endsWith("tauri.localhost/"))));
   // The small window over the desktop is a page of its own.
   main.small = await attach(app, await until("the companion", async () => (await pages()).find((t) => t.url.includes("companion"))));
   main.pages = pages;

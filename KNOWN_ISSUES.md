@@ -7,7 +7,7 @@ Tests never use the owner's Google key, so these work only against a pretend Goo
 - **Hand control** has been tried with a photo of real hands through a pretend camera. Nobody has pinched, thrown or played anything yet, and no real clap has been heard.
 - **CapCut, Canva, Google Docs, YouTube Studio and web code editors** were never tried. The mouse was tested in a window that draws everything itself, like CapCut.
 - **Ticking a box in another program** failed once in about ten runs, with an unknown cause.
-- **Pressing the shortcuts** by keyboard was last tested in V6. V7 checks only that Windows knows them.
+- **"Allowed" said aloud** was tried only with a pretend Google.
 - The first-time microphone question is tested up to JARVIS standing still and clickable. The click on "Allow" itself was not.
 
 ## Limits

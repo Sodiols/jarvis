@@ -45,7 +45,9 @@ What these runs found and what was fixed: the list card never went away by itsel
 | Core, 39 library and 28 integration tests | Passed, with "allowed" typed and spoken, and nothing answered by JARVIS himself |
 | `tests/v7.e2e.mjs`, parts 1 to 3, 5 to 7, 9 and 10, on a desktop nobody sees | Passed |
 | Started the way Windows starts it | Only the companion opens |
-| `npm run test:app`, `presses_and_types`, `the_mouse`, part 4 | **Not run again.** They were changed to fit the new window and the new rule, and need the real screen |
+| On the real screen: `presses_and_types` in a window and in a web page, `the_mouse`, `own_window` | Passed, asking only before Delete and Buy |
+| Part 4 of `tests/v7.e2e.mjs`, the live window | Passed |
+| `npm run test:app`, all parts, with the shortcuts really pressed | Passed once. The project's rule asks for three times |
 
 ## Memory and processor
 
