@@ -79,6 +79,12 @@ pub struct Memory {
     pub approval: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// What kind of memory this is: fact, preference, temporary, project or app.
+    pub category: String,
+    /// When a temporary instruction stops applying. None for a lasting memory.
+    pub expires_at: Option<i64>,
+    /// The application this note belongs to, when known.
+    pub app: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -98,6 +104,16 @@ pub struct Todo {
     pub done_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// One exchange kept for the shared provider conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub request: String,
+    pub answer: String,
+    pub provider: String,
+    pub kind: String,
+    pub created_at: i64,
 }
 
 /// Applied in order; `user_version` records how many have run. Never edit one that has shipped, add another.
@@ -181,6 +197,21 @@ const MIGRATIONS: &[&str] = &["
     CREATE TRIGGER passages_ad AFTER DELETE ON passages BEGIN
         INSERT INTO passages_fts(passages_fts, rowid, heading, content) VALUES ('delete', old.id, old.heading, old.content);
     END;
+", "
+    CREATE TABLE provider_turns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request TEXT NOT NULL,
+        answer TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'turn',
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX provider_turns_time ON provider_turns(created_at);
+", "
+    ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'fact';
+    ALTER TABLE memories ADD COLUMN expires_at INTEGER;
+    ALTER TABLE memories ADD COLUMN app TEXT;
+    CREATE INDEX memories_category_expiry ON memories(category, expires_at);
 "];
 
 pub fn now_ms() -> i64 {
@@ -246,8 +277,9 @@ impl Store {
     /// harmless actions: not memories, tasks, files, or anything asked while working offline.
     pub fn conversation(&self, since: i64, limit: u32, for_google: bool) -> Res<Vec<(String, String)>> {
         let db = self.db();
+        // Another provider's answers are part of the shared conversation too, so switching providers keeps context.
         let known = if for_google {
-            "AND (tool IN ('app.open','web.search','web.open','web.research','screen.point','record.start','record.stop','answer.show','job.run') OR (tool='chat' AND json_extract(data,'$.by')='google'))"
+            "AND (tool IN ('app.open','web.search','web.open','web.research','screen.point','record.start','record.stop','answer.show','job.run') OR tool='chat')"
         } else { "" };
         let mut q = db.prepare(&format!(
             "SELECT request, COALESCE(result,error) FROM tasks WHERE completed_at>=?1 AND COALESCE(result,error) IS NOT NULL
@@ -256,6 +288,26 @@ impl Store {
         let mut turns: Vec<_> = rows.collect::<Result<_, _>>().map_err(oops)?;
         turns.reverse();
         Ok(turns)
+    }
+
+    /// Writes down one exchange with a provider, so that every provider shares the same conversation and a task keeps
+    /// its memory across provider switches and restarts. `kind` is "answer" or "action".
+    pub fn add_turn(&self, request: &str, answer: &str, provider: &str, kind: &str) -> Res<()> {
+        self.db().execute(
+            "INSERT INTO provider_turns(request,answer,provider,kind,created_at) VALUES(?1,?2,?3,?4,?5)",
+            params![request, answer, provider, kind, now_ms()]).map(|_| ()).map_err(oops)
+    }
+
+    /// The shared provider conversation since a moment, oldest first.
+    pub fn turns(&self, since: i64, limit: u32) -> Res<Vec<Turn>> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT request, answer, provider, kind, created_at FROM provider_turns WHERE created_at>=?1 ORDER BY id DESC LIMIT ?2").map_err(oops)?;
+        let rows = q.query_map(params![since, limit], |r| {
+            Ok(Turn { request: r.get(0)?, answer: r.get(1)?, provider: r.get(2)?, kind: r.get(3)?, created_at: r.get(4)? })
+        }).map_err(oops)?;
+        let mut list: Vec<Turn> = rows.collect::<Result<_, _>>().map_err(oops)?;
+        list.reverse();
+        Ok(list)
     }
 
     /// Settles tasks a previous run left unfinished. Nothing is re-run automatically.
@@ -345,15 +397,47 @@ impl Store {
 
     /// Saves a memory. Returns it with `false` when the same text (ignoring case and spacing) already exists.
     pub fn remember(&self, content: &str) -> Res<(Memory, bool)> {
+        self.remember_as(content, "fact", None, None, None)
+    }
+
+    /// Saves a memory with its category, optional project, application and expiry time.
+    pub fn remember_as(&self, content: &str, category: &str, project: Option<&str>, app: Option<&str>, expires_at: Option<i64>) -> Res<(Memory, bool)> {
         let key = content.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
         let now = now_ms();
+        let retention = if expires_at.is_some() { "until_expiry" } else { "until_deleted" };
         let db = self.db();
         let added = db.execute(
-            "INSERT INTO memories(kind,content,content_key,source,confidence,sensitivity,retention,approval,created_at,updated_at)
-             VALUES('semantic',?1,?2,'owner',1.0,'normal','until_deleted','approved',?3,?3)
-             ON CONFLICT(content_key) DO NOTHING", params![content, key, now]).map_err(oops)?;
+            "INSERT INTO memories(kind,content,content_key,source,confidence,sensitivity,retention,project,approval,created_at,updated_at,category,expires_at,app)
+             VALUES('semantic',?1,?2,'owner',1.0,'normal',?3,?4,'approved',?5,?5,?6,?7,?8)
+             ON CONFLICT(content_key) DO NOTHING",
+            params![content, key, retention, project, now, category, expires_at, app]).map_err(oops)?;
+        if added == 0 {
+            // The same text updates its kind and expiry instead of making a second copy.
+            db.execute(
+                "UPDATE memories SET category=?2, expires_at=?3, app=?4, project=?5, retention=?6, updated_at=?7 WHERE content_key=?1",
+                params![key, category, expires_at, app, project, retention, now]).map_err(oops)?;
+        }
         let memory = db.query_row("SELECT * FROM memories WHERE content_key=?1", [key], memory_row).map_err(oops)?;
         Ok((memory, added == 1))
+    }
+
+    /// Every memory that has not expired, newest first. Used for context retrieval and the Memory page.
+    pub fn all_memories(&self) -> Res<Vec<Memory>> {
+        let now = now_ms();
+        let db = self.db();
+        let mut q = db.prepare("SELECT * FROM memories WHERE expires_at IS NULL OR expires_at>?1 ORDER BY updated_at DESC, id DESC LIMIT 500").map_err(oops)?;
+        let rows = q.query_map([now], memory_row).map_err(oops)?;
+        rows.collect::<Result<_, _>>().map_err(oops)
+    }
+
+    /// Deletes memories that have expired. Returns how many were removed.
+    pub fn forget_expired(&self) -> Res<usize> {
+        let now = now_ms();
+        let mut db = self.db();
+        let tx = db.transaction().map_err(oops)?;
+        let gone = tx.execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at<=?1", [now]).map_err(oops)?;
+        tx.commit().map_err(oops)?;
+        Ok(gone)
     }
 
     pub fn memory(&self, id: i64) -> Res<Option<Memory>> {
@@ -372,13 +456,15 @@ impl Store {
             return Ok(vec![]);
         }
         let db = self.db();
+        let now = now_ms();
+        // Expired temporary instructions are invisible everywhere: retrieval, Memory page and history.
         let sql = if terms.is_empty() {
-            "SELECT * FROM memories WHERE ?1='' ORDER BY id DESC LIMIT 200"
+            "SELECT * FROM memories WHERE ?1='' AND (expires_at IS NULL OR expires_at>?2) ORDER BY updated_at DESC, id DESC LIMIT 200"
         } else {
-            "SELECT m.* FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ?1 ORDER BY f.rank LIMIT 50"
+            "SELECT m.* FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ?1 AND (m.expires_at IS NULL OR m.expires_at>?2) ORDER BY f.rank LIMIT 50"
         };
         let mut q = db.prepare(sql).map_err(oops)?;
-        let rows = q.query_map([terms.join(" OR ")], memory_row).map_err(oops)?;
+        let rows = q.query_map(params![terms.join(" OR "), now], memory_row).map_err(oops)?;
         rows.collect::<Result<_, _>>().map_err(oops)
     }
 
@@ -608,5 +694,8 @@ fn memory_row(r: &Row) -> rusqlite::Result<Memory> {
         approval: r.get("approval")?,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
+        category: r.get("category")?,
+        expires_at: r.get("expires_at")?,
+        app: r.get("app")?,
     })
 }

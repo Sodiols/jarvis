@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wav } from "../src/mic.ts";
-import { AFTERGLOW_MS, aloud, coreState, doing, mergeTask, ready, type Status, type Task } from "../src/state.ts";
+import { AFTERGLOW_MS, aloud, coreState, doing, mergeTask, notchPhase, ready, type Status, type Task } from "../src/state.ts";
 import { exchange, pieces } from "../src/text.ts";
 
 const task = (id: number, status: Status, at = 0): Task => ({
@@ -95,4 +95,23 @@ test("the action and its target fit in one glance", () => {
   assert.equal(doing(change), "Contrast: 30 \u2192 25");
   assert.equal(doing({ ...task(1, "RUNNING"), request: "open Chrome" }), "open Chrome");
   assert.equal(doing({ ...task(1, "RUNNING"), request: "x", progress: "looking on YouTube" }), "looking on YouTube");
+});
+
+test("the dynamic notch shows every state from real state only", () => {
+  const base = { state: "READY" as const, paused: false, speaking: false, asking: false, waiting: 0, mic: "off", hasAnswer: false, recording: false, hasProblem: false };
+  assert.equal(notchPhase(base), "idle");
+  assert.equal(notchPhase({ ...base, state: "LISTENING" }), "listening");
+  assert.equal(notchPhase({ ...base, state: "UNDERSTANDING" }), "understanding");
+  assert.equal(notchPhase({ ...base, state: "THINKING" }), "thinking");
+  assert.equal(notchPhase({ ...base, state: "SEARCHING" }), "thinking");
+  assert.equal(notchPhase({ ...base, state: "SPEAKING" }), "speaking");
+  assert.equal(notchPhase({ ...base, state: "EXECUTING" }), "executing");
+  assert.equal(notchPhase({ ...base, state: "AWAITING_AUTHORIZATION" }), "approval");
+  assert.equal(notchPhase({ ...base, asking: true }), "waiting");
+  assert.equal(notchPhase({ ...base, state: "INTERRUPTED" }), "interrupted");
+  assert.equal(notchPhase({ ...base, state: "COMPLETED", hasAnswer: true }), "completed");
+  assert.equal(notchPhase({ ...base, state: "ERROR" }), "error");
+  assert.equal(notchPhase({ ...base, state: "UNSURE" }), "error");
+  assert.equal(notchPhase({ ...base, paused: true, state: "EXECUTING" }), "idle");
+  assert.equal(notchPhase({ ...base, waiting: 1, state: "EXECUTING" }), "approval");
 });

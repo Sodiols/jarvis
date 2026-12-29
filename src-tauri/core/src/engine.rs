@@ -8,9 +8,10 @@ use crate::{
     resources::{Monitor, Snapshot},
     screen, secrets,
     session::{self, Heard, Session},
+    steer::Decision,
     store::{now_ms, Change, GoogleUse, Memory, Status, Store, Task, Todo},
     tools::{self, Context, Desk, Fail, Hands, Proof, Risk, Token},
-    truth, web,
+    truth, wake, web,
 };
 use serde_json::json;
 use std::{
@@ -54,6 +55,7 @@ pub struct Engine {
     pub config_warning: Option<String>,
     monitor: Monitor,
     brain: Brain,
+    ear: wake::Ear,
     desk: Desk,
     /// The way into the live conversation, while there is one.
     conversation: Mutex<Option<mpsc::Sender<Input>>>,
@@ -85,6 +87,7 @@ impl Engine {
             config_warning,
             monitor: Monitor::new()?,
             brain: Brain::new(ai::default_folder().to_path_buf()),
+            ear: wake::Ear::new(ai::default_folder().to_path_buf()),
             desk: Desk::default(),
             conversation: Mutex::default(),
             running: Mutex::default(),
@@ -174,9 +177,23 @@ impl Engine {
 
     /// Fixed phrases first, because they are instant and work offline. Whatever they don't clearly cover goes to an AI.
     fn understand(&self, request: &str, config: &Config) -> Option<intent::Intent> {
-        let chat = || (self.google_ready(config) || (config.ai_enabled && self.brain.can_think())).then(|| intent::Intent { tool: "chat", args: json!({}) });
+        let folder = self.config_path.parent().unwrap_or(Path::new(""));
+        let local = config.ai_enabled && self.brain.can_think();
+        // A chosen catalog provider handles the request itself and says clearly when it cannot answer. No other
+        // provider quietly takes over. With automatic routing, any ready provider is enough.
+        let ready = crate::provider_think::ready(config, folder, self.google_ready(config), local);
+        let chat = || ready.then(|| intent::Intent { tool: "chat", args: json!({}) });
         // A command that would swallow the rest of the sentence, such as a search with a wish behind it, isn't understood.
-        let known = |text: &str| intent::parse(text, &config.now()).filter(|p| !intent::swallows(p.tool, text)).map(|p| tools::settle(p, &self.desk, config)).filter(|p| tools::sure(p, &self.desk));
+        let known = |text: &str| intent::parse(text, &config.now()).filter(|p| !intent::swallows(p.tool, text) && p.tool != "repeat.previous").map(|p| tools::settle(p, &self.desk, config)).filter(|p| tools::sure(p, &self.desk));
+        // "Make it like the previous one": reuse the most recent finished action of the same kind.
+        if crate::memory::refers_to_previous(request) {
+            let tasks = self.store.tasks(200).unwrap_or_default();
+            if let Some(prev) = crate::memory::previous_task(&tasks, &["video.find", "web.search", "web.open", "input.set", "path.open", "path.latest"]) {
+                if let Some(tool) = prev.tool.as_deref().and_then(tools::find) {
+                    return Some(intent::Intent { tool: tool.name, args: prev.args.clone() });
+                }
+            }
+        }
         if let Some((steps, explain)) = self.steps(request, &known) {
             // Google reads and explains better than a list of fixed steps can.
             if explain && self.google_ready(config) {
@@ -282,13 +299,24 @@ impl Engine {
         match heard {
             Some(Heard::Set(mut args, correct)) => {
                 args["correct"] = json!(correct);
+                if correct {
+                    // Correction history: what the owner changed their mind about, shared with every provider.
+                    let _ = self.store.add_turn(request, "The owner corrected the previous instruction.", "owner", "correction");
+                }
                 self.begin(request, &intent::Intent { tool: "input.set", args }, origin, false).map(Some)
             }
             Some(Heard::Find(mut args, correct)) => {
                 args["correct"] = json!(correct);
+                if correct {
+                    let _ = self.store.add_turn(request, "The owner corrected the video choice.", "owner", "correction");
+                }
                 self.begin(request, &intent::Intent { tool: "video.find", args }, origin, false).map(Some)
             }
             Some(Heard::Stop) => self.stop_current().map(|what| self.note_down(request, "stop", &what, origin)).transpose(),
+            Some(Heard::Scratch) => self.scratch_current(request, origin).map(Some),
+            Some(Heard::DropPrevious) => self.drop_goal(request, "previous", origin).map(Some),
+            Some(Heard::DropOriginal) => self.drop_goal(request, "original", origin).map(Some),
+            Some(Heard::Replace(goal)) => self.replace_goal(&goal, request, origin).map(Some),
             Some(Heard::Pause) => self.hold_current(true).map(|what| self.note_down(request, "pause", &what, origin)).transpose(),
             Some(Heard::Resume) => {
                 if let Some(what) = self.hold_current(false) {
@@ -300,6 +328,7 @@ impl Engine {
             }
             // Something an AI is planning right now. It hears about the change before its next step.
             None if session::corrects(request) => {
+                let _ = self.store.add_turn(request, "The owner corrected the request while it was being planned.", "owner", "correction");
                 let planning = self.store.tasks(30)?.into_iter().find(|t| !t.status.finished() && t.tool.as_deref() == Some("chat") && t.origin == "owner");
                 planning.map(|t| {
                     self.session().news.push((t.id, request.to_string()));
@@ -307,6 +336,75 @@ impl Engine {
                 }).transpose()
             }
             None => Ok(None),
+        }
+    }
+
+    /// "Scratch that": stops the active task, drops it from the stack, and resumes the task before it when there is
+    /// one. Returns the resumed task, or a note when nothing was left to resume.
+    fn scratch_current(self: &Arc<Self>, request: &str, origin: &'static str) -> Result<Task, String> {
+        let (old, resumed) = self.session().scratch();
+        let running = lock(&self.running);
+        for id in &old {
+            if let Some(token) = running.get(id) {
+                token.cancel();
+            }
+        }
+        drop(running);
+        for id in self.store.tasks_with(Status::AwaitingApproval).unwrap_or_default() {
+            let _ = self.cancel(id);
+        }
+        self.desk.marks.clear();
+        (self.listener)(Event::Panel("hush"));
+        match resumed {
+            Some(goal) => {
+                let config = self.config();
+                match self.understand(&goal, &config) {
+                    Some(plan) => self.begin(&goal, &plan, origin, false),
+                    None => self.note_down(request, "scratch", &format!("Scratched that. I couldn't resume \"{goal}\" on its own."), origin),
+                }
+            }
+            None => self.note_down(request, "scratch", "Scratched that. Nothing else was waiting.", origin),
+        }
+    }
+
+    /// Drops a paused task from the stack without touching the active one.
+    fn drop_goal(&self, request: &str, which: &str, origin: &'static str) -> Result<Task, String> {
+        let removed = self.session().drop_goal(which);
+        let said = match removed {
+            Some(goal) => format!("Dropped the {which} task: {goal}"),
+            None => format!("There was no paused {which} task to drop."),
+        };
+        self.note_down(request, which, &said, origin)
+    }
+
+    /// A correction or new sentence that replaces the active task, such as "Scratch that, open Paint".
+    fn replace_goal(self: &Arc<Self>, goal: &str, request: &str, origin: &'static str) -> Result<Task, String> {
+        let current = self.current();
+        let old = self.session().stop();
+        let running = lock(&self.running);
+        for id in current.iter().chain(old.iter()) {
+            if let Some(token) = running.get(id) {
+                token.replace("Replaced by what you said after it.");
+            }
+        }
+        drop(running);
+        for id in self.store.tasks_with(Status::AwaitingApproval).unwrap_or_default() {
+            let _ = self.cancel(id);
+        }
+        self.desk.marks.clear();
+        // The replaced goal was the active one; keep the paused tasks below it and put the new goal in its place.
+        {
+            let mut s = self.session();
+            if s.agenda.is_empty() {
+                s.agenda.interrupt(goal);
+            } else {
+                s.agenda.replace(goal);
+            }
+        }
+        let config = self.config();
+        match self.understand(goal, &config) {
+            Some(plan) => self.begin(goal, &plan, origin, false),
+            None => self.note_down(request, "replace", &format!("Replaced it with: {goal}"), origin),
         }
     }
 
@@ -412,6 +510,17 @@ impl Engine {
         }
         let mut plan = intent::Intent { tool: plan.tool, args: plan.args.clone() };
         let mut replaced = vec![];
+        // A new substantial request from the owner becomes the active goal; the one before it waits on the stack.
+        // Corrections replace the active goal in place, without stacking a ghost.
+        let correcting = plan.args["correct"] == true || (plan.tool == "input.set" && plan.args["correct"] == true);
+        if matches!(origin, "owner" | "live") && matches!(plan.tool, "chat" | "job.run" | "steps") && plan.args.get("from").is_none() {
+            let mut s = self.session();
+            if correcting {
+                s.agenda.replace(request);
+            } else if matches!(plan.tool, "chat" | "job.run") {
+                s.agenda.interrupt(request);
+            }
+        }
         if matches!(plan.tool, "input.set" | "video.find") {
             let correct = plan.args["correct"] == true;
             let mut session = self.session();
@@ -840,6 +949,26 @@ impl Engine {
         secrets::read(&self.key_name()).is_some()
     }
 
+    /// The stored key for a service provider with the owner's own key, for the engine only. The window never reads it.
+    pub fn provider_key(&self, id: &str) -> Option<String> {
+        secrets::read(&crate::provider_think::key_name(id, self.config_path.parent().unwrap_or(Path::new(""))))
+    }
+
+    pub fn has_provider_key(&self, id: &str) -> bool {
+        self.provider_key(id).is_some()
+    }
+
+    /// Stores or deletes a service provider's key in Windows Credential Manager.
+    pub fn set_provider_key(&self, id: &str, key: Option<&str>) -> Result<Config, String> {
+        let kind = crate::providers::ProviderKind::from_id(id).filter(|k| k.is_byok()).ok_or("That provider does not use a key.")?;
+        let name = crate::provider_think::key_name(kind.id(), self.config_path.parent().unwrap_or(Path::new("")));
+        match key {
+            Some(key) => secrets::save(&name, key)?,
+            None => secrets::forget(&name)?,
+        }
+        Ok(self.config())
+    }
+
     /// Stores the key and switches Google voice on, or deletes it and switches Google voice off.
     pub fn set_google_key(&self, key: Option<&str>) -> Result<Config, String> {
         match key {
@@ -877,6 +1006,8 @@ impl Engine {
     /// Starts a live conversation with Google. `show` receives its events and `ended` the reason it stopped.
     pub fn go_live(
         self: &Arc<Self>,
+        // Called by his name, he is meant for one thing, so he doesn't keep listening for minutes afterwards.
+        called: bool,
         show: impl Fn(Output) + Send + 'static,
         ended: impl FnOnce(live::End) + Send + 'static,
     ) -> Result<(), String> {
@@ -900,6 +1031,7 @@ impl Engine {
             key,
             before: self.store.conversation(config.now().timestamp().as_millisecond() - 30 * 60 * 1000, 6, true)?,
             names: config.vocabulary(),
+            quiet: if called { Duration::from_secs(25) } else { live::QUIET },
             voice: config.google_voice.clone(),
             actions: live::actions(),
             rules: tools::fill(include_str!("live_rules.txt"), &config),
@@ -955,6 +1087,29 @@ impl Engine {
             _ => task.recovery.clone().unwrap_or_default(),
         };
         Some((format!("{} {} {detail}", truth::heading(task.status), task.result.or(task.error).unwrap_or_default()).trim().to_string(), false))
+    }
+
+    pub fn can_wake(&self) -> bool {
+        self.ear.can()
+    }
+
+    /// Gets ready to hear his name, or gives that memory back.
+    pub fn listen_for_name(&self, on: bool) -> Result<(), String> {
+        if on && self.config().hey_jarvis { self.ear.open().map(|_| ()) } else { self.ear.close(); Ok(()) }
+    }
+
+    /// Whether these first words after a silence call him. Nothing of them is kept, written down or sent anywhere.
+    pub fn is_called(&self, sound: &[u8]) -> Result<bool, String> {
+        let config = self.config();
+        if !config.hey_jarvis || config.automation_paused || lock(&self.conversation).is_some() || desktop::locked() {
+            return Ok(false);
+        }
+        self.ear.words(sound).map(|words| wake::called(&words).is_some())
+    }
+
+    /// What was asked after calling him, without his name. Empty when there was nothing more.
+    pub fn hear_called(&self, sound: Vec<u8>) -> Result<String, String> {
+        self.hear(sound).map(|words| wake::called(&words).unwrap_or(words))
     }
 
     pub fn hear(&self, sound: Vec<u8>) -> Result<String, String> {
@@ -1034,6 +1189,82 @@ impl Engine {
 
     pub fn snapshot(&self) -> Snapshot {
         self.monitor.snapshot()
+    }
+
+    /// Runs one read-only tool for an MCP client on this computer. Anything that changes the computer or needs the
+    /// owner's approval is refused here, because an outside caller cannot answer for the owner.
+    pub fn mcp_call(self: &Arc<Self>, name: &str, args: &serde_json::Value) -> Result<String, String> {
+        let tool = tools::find(name).ok_or("That action does not exist.")?;
+        if tool.risk != Risk::ReadOnly {
+            return Err(format!("{} changes the computer or asks the owner. Call it through JARVIS.", tool.name));
+        }
+        if intent::looks_secret(&args.to_string()) {
+            return Err("That looks like it contains a password or key, so I did not run it.".into());
+        }
+        let request = format!("mcp: {name}");
+        let task = self.store.add_task(&request, Some((name, args, tool.risk.text())), Status::Running, "mcp")?;
+        let config = self.config();
+        let token = Token::new(Duration::from_secs(tool.timeout_seconds.max(10)));
+        let key = self.google_ready(&config).then(|| secrets::read(&self.key_name())).flatten();
+        let hands = Reach { engine: self, origin: "mcp", request: request.clone(), seen: Mutex::default(), pin: Mutex::default(), task: Some(task.id) };
+        let progress = |_: String| {};
+        let keep = |_: &serde_json::Value| {};
+        let panel = |_: &str| {};
+        let cx = Context {
+            task_id: task.id,
+            folder: self.config_path.parent().unwrap_or(Path::new("")),
+            store: &self.store,
+            config,
+            monitor: &self.monitor,
+            brain: &self.brain,
+            request: &request,
+            token: &token,
+            progress: &progress,
+            keep: &keep,
+            desk: &self.desk,
+            hands: &hands,
+            key,
+            for_google: false,
+            panel: &panel,
+        };
+        let run = tools::execute(name, args, &cx);
+        let out = match run {
+            Ok(out) => out,
+            Err(Fail::Error(why, help)) => {
+                let change = Change { error: Some(why.clone()), recovery: Some(help.clone()), ..Change::default() };
+                let _ = self.store.advance(task.id, Status::Running, Status::Failed, change);
+                return Err(format!("{why} {help}").trim().to_string());
+            }
+            Err(Fail::Cancelled) => {
+                let _ = self.store.advance(task.id, Status::Running, Status::Cancelled, Change { error: Some("Cancelled.".into()), ..Change::default() });
+                return Err("Cancelled.".into());
+            }
+            Err(Fail::TimedOut) => {
+                let _ = self.store.advance(task.id, Status::Running, Status::Failed, Change { error: Some("It took too long.".into()), ..Change::default() });
+                return Err("It took too long.".into());
+            }
+            Err(Fail::Ask(q, h)) => {
+                let _ = self.store.advance(task.id, Status::Running, Status::Blocked, Change { error: Some(q.clone()), recovery: Some(h.clone()), ..Change::default() });
+                return Err(format!("{q} {h}").trim().to_string());
+            }
+            Err(Fail::Taken(why)) => {
+                let _ = self.store.advance(task.id, Status::Running, Status::Blocked, Change { error: Some(why.clone()), ..Change::default() });
+                return Err(why);
+            }
+        };
+        let (status, said, evidence) = match tools::verify(name, args, &out, &cx) {
+            Ok(Proof::Seen(what)) => (Status::Completed, out.text.clone(), what),
+            Ok(Proof::Unsure(said, why)) => (Status::Unverified, said, why),
+            Ok(Proof::Partly(what)) => (Status::Partial, out.text.clone(), what),
+            Err(f) => {
+                let why = match f { Fail::Error(a, b) => format!("{a} {b}"), _ => "I could not check it.".into() };
+                let _ = self.store.advance(task.id, Status::Running, Status::Failed, Change { error: Some(why.clone()), ..Change::default() });
+                return Err(why);
+            }
+        };
+        let change = Change { result: Some(said.clone()), data: Some(out.data), evidence: Some(evidence), ..Change::default() };
+        let _ = self.store.advance(task.id, Status::Running, status, change);
+        Ok(said)
     }
 }
 
@@ -1273,6 +1504,29 @@ impl<F: Fn(Output)> LiveHost<'_, F> {
 }
 
 impl<F: Fn(Output)> live::Host for LiveHost<'_, F> {
+    fn steer(&self, decision: &Decision, _owner: &str) {
+        let engine = self.hands.engine;
+        match decision {
+            // A clear stop stops at once, without the short wait that an unclear sentence gets.
+            Decision::Stop(_) => {
+                if engine.stop_current().is_some() {
+                    lock(&self.course).take();
+                }
+            }
+            Decision::Hold(_) => {
+                if engine.hold_current(true).is_some() {
+                    lock(&self.course).take();
+                }
+            }
+            Decision::Prepare(_) => engine.warm(),
+            // New words of a growing sentence reach the job that is running before its next step.
+            Decision::Partial { delta, .. } | Decision::Final { delta: Some(delta), .. } if !delta.trim().is_empty() => {
+                let _ = engine.control_job(&format!("change: {delta}"));
+            }
+            _ => {}
+        }
+    }
+
     fn output(&self, event: Output) {
         if let Output::Said { owner, .. } = &event {
             self.watch_course(owner);

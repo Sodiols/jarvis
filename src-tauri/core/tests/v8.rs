@@ -157,7 +157,7 @@ fn a_lost_connection_after_an_action_never_does_it_twice() {
     rig.engine.set_google_key(Some("pretend-key-000000000083")).unwrap();
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     std::env::set_var("JARVIS_LIVE_ADDRESS", format!("ws://{}/live", server.local_addr().unwrap()));
-    rig.engine.go_live(|_| (), |_| ()).unwrap();
+    rig.engine.go_live(false, |_| (), |_| ()).unwrap();
     let mut google = answer(&server);
     let call = |id: &str| json!({"toolCall": {"functionCalls": [{"id": id, "name": "add_task", "args": {"task": "milk"}}]}});
     tell(&mut google, json!({"sessionResumptionUpdate": {"resumable": true, "newHandle": "x"}}));
@@ -295,6 +295,34 @@ fn a_running_job_can_be_changed() {
     rig.engine.set_google_key(None).unwrap();
 }
 
+/// Words still being spoken reach a running job about every three words, without waiting for the sentence to end.
+#[test]
+fn spoken_words_reach_a_running_job_in_threes() {
+    let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let (_, asked) = slow_google(vec![
+        (0, calls(&[("plan_steps", json!({"steps": ["Add milk", "Add butter"]})), ("add_task", json!({"task": "milk"})), ("list_tasks", json!({})), ("step_done", json!({"number": 1, "seen": "milk is there"}))])),
+        (900, calls(&[("add_task", json!({"task": "butter"}))])),
+        (0, calls(&[("plan_steps", json!({"steps": ["Add milk", "Add jam"]})), ("add_task", json!({"task": "jam"})), ("list_tasks", json!({})), ("step_done", json!({"number": 2, "seen": "jam is there"}))])),
+        (0, calls(&[("job_finished", json!({"summary": "Milk and jam are on the list."}))])),
+    ]);
+    rig.engine.set_google_key(Some("pretend-key-000000000097")).unwrap();
+    let id = rig.engine.submit("start a job to put milk and butter on my list").unwrap().id;
+    let end = Instant::now() + Duration::from_secs(10);
+    while asked.lock().unwrap().len() < 2 { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(10)); }
+    let (mut google, _seen) = talk(&rig);
+    // Three complete words: sent while the rest of the sentence is still coming.
+    tell(&mut google, heard("jam instead of butter "));
+    std::thread::sleep(Duration::from_millis(80));
+    tell(&mut google, over());
+    let t = rig.wait(id);
+    assert_eq!(t.status, Status::Completed, "{t:?}");
+    assert_eq!(rig.engine.todos().unwrap().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["milk", "jam"]);
+    let notes = t.data.clone().unwrap_or_default()["notes"].to_string();
+    assert!(notes.contains("jam instead of") && notes.contains("butter"), "{notes}");
+    rig.engine.set_google_key(None).unwrap();
+}
+
 #[test]
 fn google_sees_the_window_only_while_it_is_shared() {
     let _alone = ONE_GOOGLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -347,7 +375,7 @@ fn a_refused_setup_is_tried_again_with_less() {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     std::env::set_var("JARVIS_LIVE_ADDRESS", format!("ws://{}/live", server.local_addr().unwrap()));
     let (tx, seen) = mpsc::channel();
-    rig.engine.go_live(move |o| if let jarvis_core::live::Output::Listening = o { let _ = tx.send(()); }, |_| ()).unwrap();
+    rig.engine.go_live(false, move |o| if let jarvis_core::live::Output::Listening = o { let _ = tx.send(()); }, |_| ()).unwrap();
     let mut setups = vec![];
     for round in 0..3 {
         let mut google = tungstenite::accept(server.accept().unwrap().0).unwrap();

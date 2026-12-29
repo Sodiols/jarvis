@@ -1,6 +1,6 @@
 //! The one session that voice, typing and jobs share: what is being changed, what it was before, and what must stay as it
 //! is. It also reads the owner's words when they are about that: an edit, a correction, a stop. Kept in memory only.
-use crate::truth;
+use crate::{agenda, agenda::Agenda, truth};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,8 @@ pub struct Session {
     pub left: Option<Value>,
     /// Corrections for a request that is being planned by an AI, until it has read them.
     pub news: Vec<(i64, String)>,
+    /// Goals that were interrupted and can be resumed, oldest first, active last.
+    pub agenda: Agenda,
 }
 
 /// What the owner's words mean for the session.
@@ -72,6 +74,14 @@ pub enum Heard {
     Stop,
     Pause,
     Resume,
+    /// Drop the active task and resume the task before it.
+    Scratch,
+    /// Drop the most recent paused task.
+    DropPrevious,
+    /// Drop the first task the owner asked for.
+    DropOriginal,
+    /// A new sentence that replaces the active task, such as "Scratch that, open Paint".
+    Replace(String),
 }
 
 fn fresh(at: &Instant) -> bool {
@@ -97,6 +107,9 @@ impl Session {
 
     pub fn read(&self, text: &str) -> Option<Heard> {
         let text = text.trim();
+        if let Some(heard) = agenda_heard(text) {
+            return Some(heard);
+        }
         if let Some(halt) = halt(text) {
             return Some(halt);
         }
@@ -140,9 +153,18 @@ impl Session {
             }
             // Between the names of a list there is a comma, which is gone by now.
             let listed = clause.contains(", ").then(|| lead(&clause.replace(", ", " and ")).0).filter(|l| l.contains(" and "));
+            // "Only change the background to blue": the same change, with everything else left untouched.
+            let (rest, only) = match rest.strip_prefix("only change ").or_else(|| rest.strip_prefix("just change ")) {
+                Some(r) => (format!("change {r}"), true),
+                None => (rest, false),
+            };
             let rest = plainer(&listed.unwrap_or(rest));
             // A fragment such as "five down" only means something next to a change that is already known.
-            set.extend(one_change(&rest, (known.is_some() || self.named.as_ref().is_some_and(|n| fresh(&n.1))) && (correct || i > 0 || rest.split(' ').count() <= 4), known, !set.is_empty())?);
+            let made = one_change(&rest, (known.is_some() || self.named.as_ref().is_some_and(|n| fresh(&n.1))) && (correct || i > 0 || rest.split(' ').count() <= 4), known, !set.is_empty())?;
+            set.extend(made);
+            if only {
+                keep.push("*".into());
+            }
         }
         if set.is_empty() && (keep.is_empty() || known.is_none()) {
             return None;
@@ -189,19 +211,45 @@ impl Session {
         self.goal = goal.to_string();
         if correct {
             self.revision += 1;
+            self.agenda.replace(goal);
             return (self.revision, std::mem::take(&mut self.tasks));
         }
         self.keep.clear();
         (self.revision, vec![])
     }
 
-    /// The owner said stop: nothing of this may go on, now or later.
+    /// The owner said stop: nothing of this may go on, now or later. The task stack is cleared.
     pub fn stop(&mut self) -> Vec<i64> {
         self.revision += 1;
         self.left = None;
         self.asked = None;
         self.news.clear();
+        self.agenda.stop();
         std::mem::take(&mut self.tasks)
+    }
+
+    /// "Scratch that": drops the active goal and returns the tasks of the active request and the goal to resume.
+    pub fn scratch(&mut self) -> (Vec<i64>, Option<String>) {
+        self.revision += 1;
+        self.left = None;
+        self.asked = None;
+        self.news.clear();
+        self.starting = false;
+        let old = std::mem::take(&mut self.tasks);
+        let resumed = self.agenda.discard();
+        if let Some(goal) = &resumed {
+            self.goal = goal.clone();
+        }
+        (old, resumed)
+    }
+
+    /// Drops the paused task the owner named. Returns the goal that was dropped.
+    pub fn drop_goal(&mut self, which: &str) -> Option<String> {
+        match which {
+            "previous" => self.agenda.drop_previous(),
+            "original" => self.agenda.drop_original(),
+            _ => None,
+        }
     }
 
     /// What an AI needs to understand "it", "the original" and "the other one". Values only, nothing private.
@@ -219,6 +267,49 @@ impl Session {
         }
         text.trim().to_string()
     }
+}
+
+/// Scratch commands the task stack owns. Ordinary Stop words stay with `halt`, so typing and speech behave as before.
+fn agenda_heard(text: &str) -> Option<Heard> {
+    let lower = text.trim().trim_end_matches(['.', '!', '?', ',']).to_lowercase().replace('\u{2019}', "'");
+    let stripped = ["please ", "okay ", "ok ", "alright ", "no ", "actually ", "wait ", "jarvis ", "hey "]
+        .iter()
+        .fold(lower.as_str(), |s, p| s.strip_prefix(p).map(str::trim_start).unwrap_or(s));
+    if matches!(stripped, "scratch that" | "scratch this" | "this is good enough" | "that's good enough" | "thats good enough" | "cancel the current task") {
+        return Some(Heard::Scratch);
+    }
+    for verb in ["scratch", "cancel", "drop", "forget", "skip", "don't do", "do not do", "don't resume"] {
+        if let Some(target) = stripped.strip_prefix(verb).and_then(|s| s.strip_prefix(' ')) {
+            let target = target.strip_prefix("the ").unwrap_or(target);
+            if matches!(target, "original task" | "first task" | "original goal" | "first goal") {
+                return Some(Heard::DropOriginal);
+            }
+            if matches!(target, "previous" | "previous one" | "previous task" | "earlier task" | "paused task" | "last task" | "old task" | "previous goal") {
+                return Some(Heard::DropPrevious);
+            }
+        }
+    }
+    // "Scratch that, open Paint" and mid-sentence reversals replace the active task.
+    if lower.contains(" scratch that") || lower.contains(" scratch this") {
+        if let Some(tail) = agenda::strip_mid_sentence_reversal(text) {
+            if !tail.trim().is_empty() {
+                return Some(Heard::Replace(tail));
+            }
+        }
+    }
+    for phrase in ["scratch that", "scratch this", "this is good enough", "that's good enough", "thats good enough"] {
+        if let Some(tail) = stripped.strip_prefix(phrase) {
+            if tail.is_empty() || tail.starts_with([' ', ',', '.']) {
+                let rest = tail.trim_start_matches([' ', ',', '.']);
+                let rest = rest.strip_prefix("and ").unwrap_or(rest).trim();
+                if !rest.is_empty() {
+                    let orig = text.to_ascii_lowercase().rfind(rest).map(|i| text[i..].trim().to_string()).unwrap_or_else(|| rest.to_string());
+                    return Some(Heard::Replace(orig));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn halt(text: &str) -> Option<Heard> {
@@ -397,6 +488,12 @@ fn left_alone(rest: &str) -> Option<Vec<String>> {
         let all: Vec<String> = t.split(',').flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" or ")).map(|n| n.trim().trim_start_matches("the ").to_string()).filter(|n| !n.is_empty()).collect();
         (!all.is_empty() && all.iter().all(|n| n.split(' ').count() <= 3)).then_some(all)
     };
+    // "Leave everything else untouched": a star stands for every control that was not named.
+    for whole in ["leave everything else alone", "leave everything else untouched", "leave everything else unchanged", "leave everything else the same", "leave the rest alone", "leave the rest untouched", "leave the rest unchanged", "don't touch anything else", "do not touch anything else", "don't change anything else", "do not change anything else", "change nothing else", "touch nothing else", "without changing anything else", "without touching anything else"] {
+        if rest == whole {
+            return Some(vec!["*".into()]);
+        }
+    }
     for (start, ends) in [("leave ", &[" alone", " as it is", " as they are", " untouched", " unchanged", " the way it is", " where it is"][..]), ("keep ", &[" the same", " as it is", " as they are", " unchanged", " untouched", " where it is", " the way it is"])] {
         if let Some(t) = rest.strip_prefix(start) {
             return ends.iter().find_map(|e| t.strip_suffix(e)).and_then(names);
@@ -723,6 +820,31 @@ mod tests {
             assert_eq!(s.read(not), None, "{not}");
         }
         assert!(may_change_course("actually") && may_change_course("No, only") && !may_change_course("what is this"));
+    }
+
+    #[test]
+    fn scratch_commands_drop_the_right_task_from_the_stack() {
+        let s = Session::default();
+        assert_eq!(s.read("scratch that"), Some(Heard::Scratch));
+        assert_eq!(s.read("Scratch that, open Paint"), Some(Heard::Replace("open Paint".into())));
+        assert_eq!(s.read("don't do the previous task"), Some(Heard::DropPrevious));
+        assert_eq!(s.read("scratch the first task"), Some(Heard::DropOriginal));
+        // Ordinary stop words stay as they were.
+        assert_eq!(s.read("stop everything"), None);
+        assert_eq!(s.read("no, cancel that"), Some(Heard::Stop));
+        // The stack keeps three goals, and scratch returns the one before the active one.
+        let mut s = Session::default();
+        s.agenda.interrupt("draw a house");
+        s.agenda.interrupt("open Blender");
+        s.agenda.interrupt("add a window");
+        s.tasks = vec![7, 8];
+        let (old, resumed) = s.scratch();
+        assert_eq!((old, resumed.as_deref()), (vec![7, 8], Some("open Blender")));
+        assert_eq!(s.agenda.goals(), ["draw a house", "open Blender"]);
+        assert_eq!(s.drop_goal("previous"), Some("draw a house".into()));
+        assert_eq!(s.drop_goal("original"), None, "only the active goal is left");
+        s.stop();
+        assert!(s.agenda.is_empty());
     }
 
     #[test]

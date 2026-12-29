@@ -2,8 +2,10 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Config } from "./api.ts";
 import { goLive, type Call } from "./live.ts";
-import { record, type Recording } from "./mic.ts";
+import { record, wavOf, type Recording } from "./mic.ts";
+import { chime } from "./player.ts";
 import { hush, speak } from "./speech.ts";
+import { restOfRequest, waitForName, type Called } from "./wake.ts";
 import { aloud, isActive, ready, type Mic, type Task } from "./state.ts";
 
 const MIC_HELP = "I can't use the microphone. Allow it when asked, and check Windows Settings, Privacy, Microphone.";
@@ -23,13 +25,16 @@ export interface VoiceState {
   asking: boolean;
   /** The conversation goes on, but the microphone is closed. */
   muted: boolean;
+  /** The microphone is open, on this PC only, for somebody to call his name. */
+  waiting: boolean;
 }
-export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, spoken: "", googleDown: false, sending: false, asking: false, muted: false };
+export const SILENT: VoiceState = { mic: "off", level: 0, speaking: false, captions: { owner: "", jarvis: "" }, spoken: "", googleDown: false, sending: false, asking: false, muted: false, waiting: false };
 
 interface Needs {
   config?: Config;
   tasks: Task[];
   canHear: boolean;
+  canWake: boolean;
   hasKey: boolean;
   problem: (text: string | null) => void;
   /** A request made here was accepted. */
@@ -37,7 +42,7 @@ interface Needs {
 }
 
 /** Talking and listening. Used once, by the companion. */
-export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: Needs) {
+export function useVoice({ config, tasks, canHear, canWake, hasKey, problem, accepted }: Needs) {
   const [state, setState] = useState(SILENT);
   const set = useCallback((change: Partial<VoiceState>) => setState((s) => ({ ...s, ...change })), []);
   const { mic, googleDown } = state;
@@ -115,9 +120,9 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
     const timer = setInterval(() => set({ level: call.current?.level() ?? 0 }), 90);
     return () => clearInterval(timer);
   }, [mic, set]);
-  const converse = () => {
+  const converse = (called?: Called) => {
     if (call.current) return call.current.stop();
-    if (mic !== "off" || paused) return;
+    if (mic !== "off" || paused) return called?.close();
     hush();
     set({ mic: "connecting", captions: SILENT.captions });
     void attempt(async () => {
@@ -133,9 +138,10 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
           ended: (message, retry) => {
             call.current = null;
             set({ mic: "off", level: 0, speaking: false, muted: false, ...(retry ? {} : { googleDown: true }) });
-            if (message) problem(message);
+            // Called by his name he ends by himself when nothing more is said, which needs no explanation.
+            if (message && !(called && retry && message.startsWith("It was quiet"))) problem(message);
           },
-        });
+        }, called);
       } catch (e) {
         set({ mic: "off" });
         throw e instanceof DOMException ? MIC_HELP : e;
@@ -172,6 +178,38 @@ export function useVoice({ config, tasks, canHear, hasKey, problem, accepted }: 
       await send(words);
     }).finally(() => set({ mic: "off", level: 0 }));
   };
+
+  // "Hey JARVIS". The microphone stays open while he has nothing else to do with it, and hears for this PC only.
+  const wanted = !!config?.hey_jarvis && canWake && !paused && mic === "off";
+  const awake = useRef((_: Called) => {});
+  awake.current = (called) => {
+    void api.companionShow(true);
+    chime();
+    if (google) return converse(called);
+    if (!canHear) return called.close();
+    void attempt(async () => {
+      void api.warm();
+      set({ mic: "listening" });
+      const sound = await restOfRequest(called, (level) => set({ level }));
+      set({ mic: "hearing" });
+      const words = await api.hearCalled(wavOf(sound));
+      if (words) await send(words);
+    }).finally(() => set({ mic: "off", level: 0 }));
+  };
+  const [lost, setLost] = useState(0);
+  useEffect(() => {
+    if (!wanted) return;
+    let over = false, stop: (() => void) | undefined, again: ReturnType<typeof setTimeout> | undefined;
+    const retry = () => { set({ waiting: false }); if (!over) again = setTimeout(() => setLost((n) => n + 1), 5000); };
+    void api.listenForName(true)
+      .then(() => waitForName({ asking: (asking) => set({ asking }), isCalled: api.isCalled, deaf: () => latest.current.speaking, called: (c) => (over ? c.close() : awake.current(c)), lost: retry }))
+      .then((s) => { if (over) return s(); stop = s; set({ waiting: true }); })
+      .catch((e) => { if (over) return; if (e instanceof DOMException) { if (!lost) problem(MIC_HELP); retry(); } else problem(String(e)); });
+    return () => { over = true; clearTimeout(again); stop?.(); set({ waiting: false }); };
+  }, [wanted, lost, problem, set]);
+  // Its memory is given back only when it is switched off, not for the moments in which he uses the microphone himself.
+  const switchedOn = !!config?.hey_jarvis && !paused;
+  useEffect(() => { if (config && !switchedOn) void api.listenForName(false).catch(() => {}); }, [config, switchedOn]);
 
   /** Ends all sound at once: what is being said, heard and recorded from the microphone. */
   const quiet = useCallback(() => { hush(); talk.current(false); call.current?.stop(); set({ speaking: false }); }, [set]);

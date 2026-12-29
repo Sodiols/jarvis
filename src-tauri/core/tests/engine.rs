@@ -252,7 +252,7 @@ fn data_from_the_first_version_is_upgraded_in_place() {
     let rig = Rig::new();
     rig.ask("remember the old days");
     let db = rusqlite::Connection::open(rig.dir.join("jarvis.db")).unwrap();
-    db.execute_batch("DROP TABLE todos; ALTER TABLE tasks DROP COLUMN origin; DROP TABLE google_use; DROP TABLE passages_fts; DROP TABLE passages; DROP TABLE documents; PRAGMA user_version=1;").unwrap();
+    db.execute_batch("DROP TABLE todos; ALTER TABLE tasks DROP COLUMN origin; DROP TABLE google_use; DROP TABLE passages_fts; DROP TABLE passages; DROP TABLE documents; DROP TABLE provider_turns; DROP INDEX IF EXISTS memories_category_expiry; ALTER TABLE memories DROP COLUMN category; ALTER TABLE memories DROP COLUMN expires_at; ALTER TABLE memories DROP COLUMN app; PRAGMA user_version=1;").unwrap();
     let (engine, _rx) = open(&rig.dir);
     assert_eq!(engine.memories("old").unwrap().len(), 1);
     assert!(engine.todos().unwrap().is_empty());
@@ -434,6 +434,47 @@ fn the_offline_ai_tells_who_made_him() {
     assert!(right >= 4, "{right} of 5");
 }
 
+/// Real recordings through the real recogniser: JARVIS_WAKE names a folder with y_*.wav (his name is called), n_*.wav
+/// (other phrases) and talk*.wav (minutes of ordinary speech). Add `-- --ignored calling_him --nocapture`.
+#[test]
+#[ignore = "needs recordings and the speech files"]
+fn calling_him_wakes_him_and_talk_does_not() {
+    let ear = jarvis_core::wake::Ear::new(jarvis_core::ai::default_folder().to_path_buf());
+    let samples = |p: &Path| -> Vec<i16> { fs::read(p).unwrap()[46..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect() };
+    let loud = |s: &[i16]| s.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0) > 900;
+    let bytes = |s: &[i16]| s.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let asks = |s: &[i16]| { let began = Instant::now(); let words = ear.words(&bytes(s)).unwrap(); (jarvis_core::wake::called(&words).is_some(), words, began.elapsed()) };
+    ear.open().unwrap();
+    let (mut hits, mut all, mut wrong, mut others, mut times) = (0, 0, 0, 0, vec![]);
+    let mut talk = (Duration::ZERO, 0, 0);
+    let mut files: Vec<_> = fs::read_dir(std::env::var("JARVIS_WAKE").unwrap()).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
+    files.sort();
+    for p in files {
+        let (name, s) = (p.file_name().unwrap().to_string_lossy().to_string(), samples(&p));
+        // As the window cuts it: from just before the first word after a silence, for up to 1.7 seconds.
+        let (mut quiet, mut at) = (9, 0);
+        while at + 1600 <= s.len() {
+            let now = loud(&s[at..at + 1600]);
+            if now && quiet >= 4 {
+                let (woke, words, took) = asks(&s[at.saturating_sub(3200)..(at + 24000).min(s.len())]);
+                times.push(took);
+                match &name[..1] {
+                    "y" => { all += 1; hits += u32::from(woke); if !woke { println!("missed {name}: {words}"); } }
+                    "n" => { others += 1; wrong += u32::from(woke); if woke { println!("woke at {name}: {words}"); } }
+                    _ => { talk.1 += 1; talk.2 += u32::from(woke); if woke { println!("woke in talk at {:.0} s: {words}", at as f32 / 16000.0); } }
+                }
+                if !name.starts_with("talk") { break; }
+            }
+            quiet = if now { 0 } else { quiet + 1 };
+            at += 1600;
+        }
+        if name.starts_with("talk") { talk.0 += Duration::from_secs_f32(s.len() as f32 / 16000.0); }
+    }
+    times.sort();
+    println!("called: {hits} of {all}; other phrases that woke him: {wrong} of {others}; {:?} of talk: {} looks, {} false; median {:?}, slowest {:?}", talk.0, talk.1, talk.2, times[times.len() / 2], times[times.len() - 1]);
+    assert!(hits * 10 >= all * 9 && wrong == 0);
+}
+
 /// Needs the speech files: add `-- --ignored hears` to the core tests.
 #[test]
 #[ignore = "needs the speech recognition files"]
@@ -464,7 +505,7 @@ fn talks_through_google_without_giving_it_control() {
     let rig = Rig::new();
     rig.ask("add task old task");
     rig.ask("remember that my camera is a Sony");
-    assert!(rig.engine.go_live(|_| (), |_| ()).is_err(), "off until the owner adds a key");
+    assert!(rig.engine.go_live(false, |_| (), |_| ()).is_err(), "off until the owner adds a key");
     rig.engine.set_google_key(Some(KEY)).unwrap();
     assert!(rig.engine.config().cloud_processing_enabled);
     assert!(!fs::read_to_string(rig.dir.join("config.json")).unwrap().contains(KEY), "the key must not reach the settings file");
@@ -484,8 +525,8 @@ fn talks_through_google_without_giving_it_control() {
             Output::Over => "over".into(),
         });
     };
-    rig.engine.go_live(show, move |e| end_tx.send(e).unwrap()).unwrap();
-    assert!(rig.engine.go_live(|_| (), |_| ()).is_err(), "one conversation at a time");
+    rig.engine.go_live(false, show, move |e| end_tx.send(e).unwrap()).unwrap();
+    assert!(rig.engine.go_live(false, |_| (), |_| ()).is_err(), "one conversation at a time");
     let mut asked = String::new();
     let mut google = tungstenite::accept_hdr(server.accept().unwrap().0, |r: &tungstenite::handshake::server::Request, a| {
         asked = r.uri().to_string();
@@ -571,7 +612,7 @@ fn a_long_conversation_survives_google_reconnecting_and_stops_when_paused() {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let setup = jarvis_core::live::Setup {
         address: format!("ws://{}/live", server.local_addr().unwrap()),
-        key: "x".into(), rules: String::new(), voice: "Charon".into(), actions: json!([]), before: vec![("hi".into(), "Hello.".into())], names: vec!["Chrome".into()],
+        key: "x".into(), rules: String::new(), voice: "Charon".into(), actions: json!([]), before: vec![("hi".into(), "Hello.".into())], names: vec!["Chrome".into()], quiet: jarvis_core::live::QUIET,
     };
     struct Nobody;
     impl jarvis_core::live::Host for Nobody {
@@ -614,7 +655,7 @@ fn a_broken_connection_is_made_again_and_news_waits_for_silence() {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let setup = jarvis_core::live::Setup {
         address: format!("ws://{}/live", server.local_addr().unwrap()),
-        key: "x".into(), rules: String::new(), voice: "Charon".into(), actions: json!([]), before: vec![], names: vec![],
+        key: "x".into(), rules: String::new(), voice: "Charon".into(), actions: json!([]), before: vec![], names: vec![], quiet: jarvis_core::live::QUIET,
     };
     struct Watch(Mutex<mpsc::Sender<&'static str>>);
     impl jarvis_core::live::Host for Watch {
@@ -991,7 +1032,7 @@ fn looking_back_and_the_new_abilities_follow_the_rules() {
 fn what_the_owner_asks_for_happens_and_only_loss_is_asked_about() {
     use jarvis_core::tools;
     let asks = |mode| tools::TOOLS.iter().filter(|t| tools::needs_approval(mode, t)).map(|t| t.name).collect::<Vec<_>>();
-    assert_eq!(asks(Autonomy::Balanced), ["memory.forget", "todo.delete", "history.clear"]);
+    assert_eq!(asks(Autonomy::Balanced), ["memory.forget", "todo.delete", "history.clear", "mcp.call"]);
     // "Ask before every change" still does.
     assert!(asks(Autonomy::Observer).contains(&"app.window"));
 }
@@ -1470,4 +1511,51 @@ fn quick_settings_changes_do_not_undo_each_other() {
     change(serde_json::json!({"automation_paused": false})).unwrap();
     assert!(rig.engine.config().automation_paused, "settings must not resume JARVIS");
     assert_eq!(rig.engine.config().city, "Sylhet");
+}
+
+/// The chosen provider alone handles the request. With no key stored, OpenAI says so, and nothing falls back.
+#[test]
+fn chosen_provider_answers_alone_without_quiet_fallback() {
+    let rig = Rig::new();
+    rig.configure(|c| { c.provider = "openai".into(); c.provider_model = "gpt-5".into(); });
+    let t = rig.ask("hello there, tell me a short greeting");
+    assert_eq!(t.status, Status::Failed, "{t:?}");
+    let said = format!("{:?}", t.error.clone().unwrap_or_default());
+    assert!(said.contains("OpenAI") && said.contains("API key"), "{said}");
+    // The catalog surface reports whether a key is stored, and stores nothing when the id is not a key service.
+    assert!(!rig.engine.has_provider_key("openai"));
+    assert!(rig.engine.set_provider_key("codex", Some("pretend-key-000000000000")).is_err());
+}
+
+/// Talks to the installed Antigravity through its real ACP interface. Add `-- --ignored provider_antigravity`.
+#[test]
+#[ignore = "uses the real Antigravity sign-in"]
+fn provider_antigravity_real_answers_through_its_own_interface() {
+    let rig = Rig::new();
+    rig.configure(|c| { c.provider = "antigravity".into(); c.provider_model = "gemini-helium".into(); c.provider_effort = "low".into(); });
+    let t = rig.engine.submit("Reply with this JSON and nothing else: {\"do\":\"talk\",\"say\":\"pong\"}").unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(120);
+    let done = loop {
+        if let Ok(ev) = rig.events.lock().unwrap().recv_timeout(Duration::from_secs(1)) {
+            if ev.id == t.id && ev.status.finished() {
+                break ev;
+            }
+        }
+        if std::time::Instant::now() > end {
+            panic!("Antigravity never finished: {:?}", rig.engine.tasks().unwrap().iter().find(|x| x.id == t.id));
+        }
+    };
+    println!("antigravity: status={:?} result={:?} error={:?} data={:?}", done.status, done.result, done.error, done.data);
+    let said = format!("{} {}", done.result.clone().unwrap_or_default(), done.error.clone().unwrap_or_default()).to_lowercase();
+    assert!(said.contains("pong") || said.contains("license"), "unexpected answer: {said}");
+    let by = done.data.as_ref().and_then(|d| d["by"].as_str()).unwrap_or("");
+    if done.status == Status::Completed {
+        assert_eq!(by, "antigravity");
+    } else {
+        // The installed Antigravity answers with a license message. That is reported as a failure, not a success.
+        assert_eq!(done.status, Status::Failed, "{done:?}");
+        assert!(said.contains("license"), "{said}");
+        assert_ne!(by, "google");
+        assert_ne!(by, "local");
+    }
 }

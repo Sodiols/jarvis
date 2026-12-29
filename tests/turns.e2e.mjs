@@ -34,7 +34,7 @@ let failed;
 try {
   const now = resolve(process.env.JARVIS_EXE), old = resolve(process.env.JARVIS_OLD);
   await turn(now, async (invoke) => {
-    const c = await invoke("change_config", { change: { pointer_speed: 170, screen_live: true, my_words: "Rahim", occupation: "a teacher" } });
+    const c = await invoke("change_config", { change: { pointer_speed: 170, screen_live: true, my_words: "Rahim", hey_jarvis: true, occupation: "a teacher" } });
     assert.equal(c.autonomy_mode, "autonomous");
     await invoke("submit", { request: "add task buy tea" });
   });
@@ -50,7 +50,7 @@ try {
   await turn(now, async (invoke) => {
     const { config, config_warning } = await invoke("boot");
     assert.equal(config_warning ?? null, null);
-    assert.deepEqual([config.occupation, config.pointer_speed, config.screen_live, config.my_words, config.autonomy_mode], ["a writer", 170, true, "Rahim", "autonomous"]);
+    assert.deepEqual([config.occupation, config.pointer_speed, config.screen_live, config.my_words, config.hey_jarvis, config.autonomy_mode], ["a writer", 170, true, "Rahim", true, "autonomous"]);
   });
   assert.ok(!existsSync(join(dir, "config.invalid.json")));
   const runs = readFileSync(join(dir, "runs.log"), "utf8").trim().split("\n");

@@ -39,6 +39,21 @@ export class Player {
   close() { this.drop(); void this.context.close(); }
 }
 
+/** Two soft notes: he heard his name. */
+export function chime() {
+  const context = new AudioContext(), now = context.currentTime;
+  [660, 990].forEach((pitch, i) => {
+    const note = context.createOscillator(), soft = context.createGain(), at = now + i * 0.09;
+    note.frequency.value = pitch;
+    soft.gain.setValueAtTime(0, at);
+    soft.gain.linearRampToValueAtTime(0.09, at + 0.015);
+    soft.gain.exponentialRampToValueAtTime(0.0005, at + 0.22);
+    note.connect(soft).connect(context.destination);
+    note.start(at); note.stop(at + 0.24);
+  });
+  setTimeout(() => void context.close(), 700);
+}
+
 export function loudness(meter: AnalyserNode): number {
   const samples = new Float32Array(meter.fftSize);
   meter.getFloatTimeDomainData(samples);

@@ -53,6 +53,9 @@ export async function record(asking: (on: boolean) => void): Promise<Recording> 
   };
 }
 
+/** Wraps 16-bit sound at 16 kHz as WAV. */
+export const wavOf = (pcm: Uint8Array) => wav(Float32Array.from(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1), (s) => s / 32768));
+
 /** Wraps samples between -1 and 1 as 16-bit mono WAV. */
 export function wav(samples: Float32Array): Uint8Array {
   const bytes = new Uint8Array(44 + samples.length * 2);

@@ -26,7 +26,7 @@ use windows_sys::Win32::{
     },
 };
 
-const NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 /// The model gives its memory back after this long without use.
 const IDLE: Duration = Duration::from_secs(5 * 60);
 const LOAD_LIMIT: Duration = Duration::from_secs(60);
@@ -35,11 +35,11 @@ const LONGEST_SOUND: usize = 4_000_000;
 const TOOLS: &str = include_str!("ai_tools.json");
 
 /// Windows ends every program in the job when the handle closes, even if JARVIS crashes.
-struct Job(HANDLE);
+pub(crate) struct Job(HANDLE);
 unsafe impl Send for Job {}
 
 impl Job {
-    fn holding(child: &Child) -> Option<Job> {
+    pub(crate) fn holding(child: &Child) -> Option<Job> {
         unsafe {
             let job = Job(CreateJobObjectW(std::ptr::null(), std::ptr::null()));
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
@@ -510,6 +510,7 @@ pub fn plan(name: &str, args: &Value, request: &str, now: &ZonedDateTime) -> Res
         "search_web" => intent("web.search", json!({ "query": need("query")?, "site": text("site").unwrap_or("google") })),
         "play" => intent("web.play", json!({ "query": need("query")? })),
         "look_up" => intent("web.research", json!({ "question": need("question")? })),
+        "ask_provider" => intent("chat", json!({ "question": need("question")? })),
         "open_site" => intent("web.open", json!({ "site": need("site")? })),
         "read_page" => intent("web.read", json!({ "url": need("url")? })),
         "look_at_screen" => intent("screen.explain", json!({ "question": text("question").unwrap_or("What is on the screen?") })),
@@ -592,6 +593,48 @@ pub fn plan(name: &str, args: &Value, request: &str, now: &ZonedDateTime) -> Res
         }
         "recall" => intent("memory.search", json!({ "query": text("about").unwrap_or("") })),
         "list_tasks" => intent("todo.list", json!({})),
+        "browser_tabs" => intent("browser.tabs", json!({})),
+        "browser_navigate" => {
+            let mut out = json!({ "url": need("url")? });
+            if let Some(tab) = text("tab") { out["tab"] = json!(tab); }
+            intent("browser.open", out)
+        }
+        "browser_read" => {
+            let mut out = json!({});
+            if let Some(tab) = text("tab") { out["tab"] = json!(tab); }
+            intent("browser.read", out)
+        }
+        "browser_click" => {
+            let mut out = json!({ "text": need("what")?, "index": number().or_else(|_| text("index").and_then(|i| i.parse().ok()).ok_or_else(unclear)).unwrap_or(1) });
+            if let Some(role) = text("role") { out["role"] = json!(role); }
+            if let Some(tab) = text("tab") { out["tab"] = json!(tab); }
+            intent("browser.click", out)
+        }
+        "browser_type" => {
+            let mut out = json!({ "text": need("text")?, "into": text("into").unwrap_or("") });
+            if let Some(tab) = text("tab") { out["tab"] = json!(tab); }
+            intent("browser.type", out)
+        }
+        "browser_scroll" => {
+            let mut out = json!({ "how": need("how")? });
+            if let Some(n) = args["amount"].as_i64() { out["amount"] = json!(n); }
+            if let Some(tab) = text("tab") { out["tab"] = json!(tab); }
+            intent("browser.scroll", out)
+        }
+        "browser_screenshot" => {
+            let mut out = json!({});
+            if let Some(tab) = text("tab") { out["tab"] = json!(tab); }
+            intent("browser.screenshot", out)
+        }
+        "mcp_list_servers" => intent("mcp.servers", json!({})),
+        "mcp_call" => {
+            let arguments = match &args["arguments"] {
+                Value::Object(_) => args["arguments"].clone(),
+                Value::String(text) if !text.trim().is_empty() => serde_json::from_str(text).unwrap_or(json!({})),
+                _ => json!({}),
+            };
+            intent("mcp.call", json!({ "server": need("server")?, "tool": need("tool")?, "arguments": arguments }))
+        }
         _ => Err(unclear()),
     }
 }
@@ -631,7 +674,8 @@ mod tests {
     fn every_listed_action_is_understood() {
         let now: ZonedDateTime = "2026-12-26T13:30:00[Asia/Dhaka]".parse().unwrap();
         let args = json!({"app": "notepad", "name": "x", "fact": "x", "number": 1, "task": "x", "project": "x", "query": "x", "question": "x", "site": "x", "url": "x", "what": "x",
-            "goal": "x", "changes": [{"control": "x", "to": "1"}], "topic": "x", "key": "enter", "action": "start", "folder": "x", "kind": "x", "how": "x", "to": "x", "text": "x", "mode": "air"});
+            "goal": "x", "changes": [{"control": "x", "to": "1"}], "topic": "x", "key": "enter", "action": "start", "folder": "x", "kind": "x", "how": "down", "to": "x", "text": "x", "mode": "air",
+            "into": "x", "role": "button", "tab": "x", "server": "x", "tool": "x", "arguments": {}});
         for action in crate::live::actions().as_array().unwrap() {
             assert!(action["parameters"]["properties"].get("do").is_none(), "\"do\" already names the action itself: {action}");
             let found = plan(action["name"].as_str().unwrap(), &args, "", &now).unwrap_or_else(|_| panic!("{action}"));

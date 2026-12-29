@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use crate::{
+    steer::{Decision, Steerer},
     store::Status,
     truth::{self, Did, Ledger},
 };
@@ -19,7 +20,7 @@ pub const ADDRESS: &str =
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 pub const MODEL: &str = "models/gemini-4-live";
 /// Nobody has spoken for this long, so the microphone should not keep streaming.
-const QUIET: Duration = Duration::from_secs(3 * 60);
+pub const QUIET: Duration = Duration::from_secs(3 * 60);
 const READY_LIMIT: Duration = Duration::from_secs(15);
 const ANSWER_LIMIT: Duration = Duration::from_secs(20);
 /// How long after an answer its last words may still come.
@@ -71,6 +72,9 @@ pub trait Host {
     /// The result once an action has settled, and whether it is only waiting for permission.
     fn outcome(&self, id: i64) -> Option<(String, bool)>;
     fn record(&self, owner: &str, jarvis: &str);
+    /// The sentence so far, while it is still being spoken, and how it steers the work at hand. The host decides what
+    /// may run; this is only the reading of the words.
+    fn steer(&self, _decision: &Decision, _owner: &str) {}
     /// How an action ended, and whether it is one that can change something.
     fn ended(&self, id: i64) -> (Status, bool);
     /// Called all the time, for things that depend on how long ago somebody spoke.
@@ -216,6 +220,8 @@ pub struct Setup {
     pub before: Vec<(String, String)>,
     /// Names the owner is likely to say, to help the transcript.
     pub names: Vec<String>,
+    /// After how long without a word it ends by itself.
+    pub quiet: Duration,
 }
 
 /// What outlives a single connection.
@@ -311,6 +317,7 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
     send(&mut socket, wanted)?;
 
     let (mut ready, mut owner, mut jarvis) = (false, String::new(), String::new());
+    let mut steerer = Steerer::default();
     let mut early: Vec<Vec<u8>> = vec![];
     // Only the newest one: an older picture is already wrong.
     let mut frame: Option<Vec<u8>> = None;
@@ -386,7 +393,7 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
         } else if last_words.elapsed() > READY_LIMIT {
             return Err(End::Lost("Google did not answer".into()));
         }
-        if last_words.elapsed() > QUIET && waiting.is_empty() {
+        if last_words.elapsed() > setup.quiet && waiting.is_empty() {
             let _ = socket.close(None);
             return Err(End::Quiet);
         }
@@ -451,6 +458,7 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
                     host.record(&owner, &jarvis);
                 }
                 (owner, jarvis, acted) = (String::new(), String::new(), false);
+                steerer.reset();
             }
             if !heard.is_empty() && owner.is_empty() {
                 acted = false;
@@ -462,6 +470,15 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
                 said_at = Instant::now();
             }
             owner += heard;
+            if !heard.is_empty() {
+                // A sentence that is still growing steers the work at hand about every three words. A partial ending in
+                // the middle of a word is never sent.
+                let boundary = owner.ends_with(char::is_whitespace) || owner.ends_with(['.', '!', '?', ',']);
+                let decision = steerer.on_partial(&owner, boundary);
+                if decision != Decision::None {
+                    host.steer(&decision, owner.trim());
+                }
+            }
             jarvis += said;
             last_words = Instant::now();
             let waits = gate.waits(&owner, waiting.iter().any(|w| !slow(&w.name)));
@@ -515,6 +532,11 @@ fn connection(setup: &Setup, t: &mut Talk, input: &Receiver<Input>, host: &dyn H
             (made, concluded) = (None, false);
             if !owner.is_empty() && !jarvis.is_empty() && !acted {
                 host.record(owner.trim(), jarvis.trim());
+            }
+            // The last few words that did not reach a three-word boundary go with the final sentence.
+            let decision = steerer.on_final(&owner);
+            if decision != Decision::None {
+                host.steer(&decision, owner.trim());
             }
             (owner, jarvis, acted) = (String::new(), String::new(), false);
             host.output(Output::Over);

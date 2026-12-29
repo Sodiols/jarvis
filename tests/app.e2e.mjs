@@ -87,7 +87,7 @@ google.address = `ws://127.0.0.1:${pretend.address().port}/live`;
 async function launch() {
   const began = performance.now();
   const app = spawn(exe, {
-    env: { ...process.env, JARVIS_DATA_DIR: dir, JARVIS_LIVE_ADDRESS: google.address, JARVIS_GOOGLE_ADDRESS: google.address.replace("ws:", "http:").replace("/live", ""), WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture="${speech}"` },
+    env: { ...process.env, JARVIS_DATA_DIR: dir, JARVIS_TEST_MODE: "1", JARVIS_LIVE_ADDRESS: google.address, JARVIS_GOOGLE_ADDRESS: google.address.replace("ws:", "http:").replace("/live", ""), WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture="${speech}"` },
     stdio: "ignore",
   });
   const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page" && t.webSocketDebuggerUrl);
@@ -107,7 +107,8 @@ async function launch() {
       [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
       [DllImport("user32.dll")] static extern bool EnableWindow(IntPtr h, bool on);
       public static int Lock(uint pid) { int n = 0; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); var s = new System.Text.StringBuilder(99); GetWindowText(h, s, 99);
-        if (p == pid && s.ToString().StartsWith("JARVIS")) { EnableWindow(h, false); n++; } return true; }, IntPtr.Zero); return n; } }'
+        var t = s.ToString();
+        if (p == pid && (t == "JARVIS" || t == "JARVIS companion")) { EnableWindow(h, false); n++; } return true; }, IntPtr.Zero); return n; } }'
     [L]::Lock(${app.pid})`], { encoding: "utf8", timeout: 20000 });
   assert.equal(locked.stdout.trim(), "2", `could not lock the test windows: ${locked.stderr}`);
   return main;
@@ -265,7 +266,8 @@ try {
       [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
       [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
       [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-      [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id); }'
+      [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+      [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }'
     for ($i = 0; $i -lt 150; $i++) {
       $h = [D]::FindWindow('#32770', 'Choose the folder that holds your projects')
       if ($h -ne 0 -and [D]::GetDlgItem($h, 1152) -ne 0) { break }

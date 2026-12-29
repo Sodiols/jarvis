@@ -174,7 +174,7 @@ pub fn talk(rig: &Rig) -> (Google, mpsc::Receiver<String>) {
             Output::Over => "over".into(),
         });
     };
-    rig.engine.go_live(show, |_| ()).unwrap();
+    rig.engine.go_live(false, show, |_| ()).unwrap();
     (answer(&server), seen)
 }
 

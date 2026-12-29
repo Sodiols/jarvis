@@ -73,6 +73,9 @@ pub struct Config {
     pub screen_live: bool,
     /// Read typed answers aloud in his Google voice too, not in Windows'. Private lists, notes and files never go there.
     pub own_voice: bool,
+    /// Keep the microphone open and wake at "Hey JARVIS". Heard on this PC only. `wake_word_enabled` stays off, because V7
+    /// refuses settings that have it on.
+    pub hey_jarvis: bool,
     /// Use the larger speech model on this PC: slower, and better with accents.
     pub careful_hearing: bool,
     /// Names and words the owner often says, with commas between them, to help both kinds of listening.
@@ -126,6 +129,20 @@ pub struct Config {
     pub project_folders: Vec<String>,
     /// Emergency stop. Kept here so it survives a restart.
     pub automation_paused: bool,
+    /// Which thinking provider the owner chose: "google", "local", or one of the catalog ids.
+    pub provider: String,
+    /// The model chosen for that provider. Empty means the provider's first model.
+    pub provider_model: String,
+    /// Reasoning effort for providers that support it: "low", "medium", "high" or "xhigh".
+    pub provider_effort: String,
+    /// Who chooses the provider for each request: "manual" (the one selected in Settings) or "auto" (by task).
+    pub provider_routing: String,
+    /// Free Only mode: when on, automatic routing never uses paid or commercial providers.
+    #[serde(alias = "free_only_mode", alias = "freeOnly")]
+    pub free_only: bool,
+    /// Provider ids the owner switched off. A disabled provider is never routed to and cannot be used by hand.
+    #[serde(default)]
+    pub disabled_providers: Vec<String>,
 }
 
 impl Default for Config {
@@ -167,6 +184,7 @@ impl Default for Config {
             screen_live: false,
             own_voice: true,
             careful_hearing: false,
+            hey_jarvis: false,
             my_words: String::new(),
             pointer_speed: 100,
             companion_place: "bottom".into(),
@@ -198,13 +216,19 @@ impl Default for Config {
                 .collect(),
             project_folders: vec![],
             automation_paused: false,
+            provider: "google".into(),
+            provider_model: String::new(),
+            provider_effort: "medium".into(),
+            provider_routing: "manual".into(),
+            free_only: true,
+            disabled_providers: vec![],
         }
     }
 }
 
 /// Every setting added after V7. V7 refuses a file with a setting it doesn't know, so these are kept in a file of their own,
 /// which older versions never read. Add each new setting here, and going back to an older version keeps working.
-const NEWER: &[&str] = &["screen_live", "pointer_speed", "own_voice", "my_words", "careful_hearing"];
+const NEWER: &[&str] = &["screen_live", "pointer_speed", "own_voice", "my_words", "careful_hearing", "hey_jarvis", "provider", "provider_model", "provider_effort", "provider_routing", "free_only", "disabled_providers"];
 const NEWER_FILE: &str = "config.newer.json";
 
 type Settings = serde_json::Map<String, serde_json::Value>;
@@ -251,7 +275,7 @@ impl Config {
             return Err("Choose one of the listed places.".into());
         }
         let one_of = |value: &str, all: &[&str]| all.contains(&value);
-        if !one_of(&self.companion_look, LOOKS) || !one_of(&self.companion_size, &["full", "small", "cursor"]) || !one_of(&self.performance, &["auto", "full", "low"]) {
+        if !one_of(&self.companion_look, LOOKS) || !one_of(&self.companion_size, &["full", "small", "cursor", "notch"]) || !one_of(&self.performance, &["auto", "full", "low"]) {
             return Err("Choose one of the listed looks.".into());
         }
         let keys = [&self.key_open, &self.key_talk, &self.key_ask, &self.key_stop];
@@ -276,6 +300,15 @@ impl Config {
         }
         if !(5..=500).contains(&self.job_steps) || !(2..=240).contains(&self.job_minutes) {
             return Err("A job can take 5 to 500 actions and 2 to 240 minutes.".into());
+        }
+        if !crate::providers::known(&self.provider) {
+            return Err("Choose one of the listed AI providers.".into());
+        }
+        if !["low", "medium", "high", "xhigh"].contains(&self.provider_effort.as_str()) {
+            return Err("Choose a reasoning effort: low, medium, high or xhigh.".into());
+        }
+        if !["manual", "auto"].contains(&self.provider_routing.as_str()) {
+            return Err("Choose manual or automatic provider routing.".into());
         }
         let unavailable = [
             ("Wake word", self.wake_word_enabled),

@@ -2,6 +2,7 @@ import { Barge } from "./barge.ts";
 import { microphone } from "./mic.ts";
 import { loudness, Player } from "./player.ts";
 import * as reader from "./speech.ts";
+import { joined, type Called } from "./wake.ts";
 import { Channel } from "@tauri-apps/api/core";
 import { api } from "./api.ts";
 
@@ -49,9 +50,10 @@ export async function playVoice(name: string): Promise<void> {
   });
 }
 
-/** Opens the microphone and a live conversation with Google. Both end together. */
-export async function goLive(on: Handlers): Promise<Call> {
-  const stream = await microphone(on.asking);
+/** Opens the microphone and a live conversation with Google. Both end together. When he was called by his name, the
+    microphone is open already, and what was said since then comes first. */
+export async function goLive(on: Handlers, called?: Called): Promise<Call> {
+  const stream = called?.stream ?? (await microphone(on.asking));
   const ears = new AudioContext({ sampleRate: 16000 });
   const voice = new Player(on.speaking);
   const meter = ears.createAnalyser();
@@ -77,6 +79,8 @@ export async function goLive(on: Handlers): Promise<Call> {
     const mic = ears.createMediaStreamSource(stream);
     mic.connect(meter);
     mic.connect(tap);
+    // From here on this microphone node collects by itself, so nothing is lost or sent twice.
+    const before = called ? joined(called.finish()) : undefined;
     const events = new Channel<ArrayBuffer | Event>();
     events.onmessage = (e) => {
       if (over) return;
@@ -93,9 +97,9 @@ export async function goLive(on: Handlers): Promise<Call> {
       }
       else if (end()) on.ended(e.message, e.retry);
     };
-    await api.liveStart(events);
+    await api.liveStart(events, !!called);
     // One at a time, so the pieces arrive in the order they were spoken.
-    let sent: Promise<unknown> = Promise.resolve();
+    let sent: Promise<unknown> = before?.length ? api.liveSound(before).catch(() => {}) : Promise.resolve();
     tap.port.onmessage = ({ data }) => {
       if (over || muted) return;
       // A line that is read out can be talked over too. What was said until then isn't sent: his own voice is in it.

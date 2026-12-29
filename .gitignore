@@ -10,3 +10,7 @@ public/hands/*.js
 public/hands/*.wasm
 tests/gallery/local/
 .taste-skill/
+
+# V9 trial data
+tmp/
+v9-data/

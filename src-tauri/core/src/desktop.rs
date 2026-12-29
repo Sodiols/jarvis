@@ -457,6 +457,21 @@ pub fn is_seen() -> bool {
     }
 }
 
+/// Whether the computer is locked. Then nobody can see what he does, and it may not be the owner who speaks.
+pub fn locked() -> bool {
+    use windows::Win32::System::RemoteDesktop::{WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION};
+    unsafe {
+        let (mut info, mut size) = (PWSTR::null(), 0);
+        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut info, &mut size).is_err() || (size as usize) < size_of::<WTSINFOEXW>() {
+            return true;
+        }
+        // 0 is locked, 1 is unlocked.
+        let state = (*info.0.cast::<WTSINFOEXW>()).Data.WTSInfoExLevel1.SessionFlags;
+        WTSFreeMemory(info.0.cast());
+        state == 0
+    }
+}
+
 /// Brings a window to the front. Returns whether Windows really did.
 pub fn focus(w: &Window) -> bool {
     let h = hwnd(w.handle);

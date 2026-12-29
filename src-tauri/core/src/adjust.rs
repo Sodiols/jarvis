@@ -404,7 +404,15 @@ fn once(args: &Value, window: &Window, cx: &Context) -> Result<Output, Fail> {
         if revision.is_some_and(|r| r != s.revision) {
             return Err(Fail::Cancelled);
         }
+        let untouched: Vec<String> = all.iter().filter(|c| !changes.iter().any(|ch| flat(&ch.name) == flat(&c.name))).map(|c| c.name.clone()).collect();
         for k in keep {
+            if k == "*" {
+                // "Only change the background": every other control is checked to stay the same.
+                for name in &untouched {
+                    if !s.keep.iter().any(|x| flat(x) == flat(name)) { s.keep.push(name.clone()); }
+                }
+                continue;
+            }
             if !s.keep.iter().any(|x| flat(x) == flat(&k)) { s.keep.push(k); }
         }
         if let Some(c) = changes.iter().find(|c| s.keep.iter().any(|k| flat(k) == flat(&c.name)) && !same(&c.was, &c.target)) {

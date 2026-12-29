@@ -1,6 +1,7 @@
 //! Finding things by looking, for programs whose controls have no names, and everything the mouse can do there.
 //! A place is found by name first, then as text in the picture, and only then by showing Google the window.
 use crate::{
+    cv,
     desktop::{self, Window},
     google::{self, Question, Trouble},
     input::{self, Harm, How},
@@ -223,7 +224,13 @@ fn wide(r: &RECT) -> RECT {
 /// Whether a window looks different from an earlier picture. None when that can't be told.
 fn differs(window: &Window, before: Option<screen::Canvas>, cx: &Context) -> Result<Option<bool>, Fail> {
     let Some(before) = before else { return Ok(None) };
-    let look = || screen::picture_of(window).ok().is_none_or(|now| screen::changed(&before, &now) > 0.0004).then_some(());
+    let look = || {
+        screen::picture_of(window).ok().is_none_or(|now| {
+            // A real change in the window, checked both at fine detail and as a 48-tile picture: a slider that moved, or
+            // a panel, a popup, a page or a window that changed.
+            screen::changed(&before, &now) > 0.0004 || cv::changed(window.handle, &before, &now).is_some_and(|d| d.is_visual_change())
+        }).then_some(())
+    };
     Ok(Some(desktop::wait_for(cx.token, Duration::from_millis(1400), look)?.is_some()))
 }
 

@@ -57,6 +57,34 @@ pub fn harmless(url: &str) -> bool {
     SITES.iter().any(|(_, known)| host(known) == own) || (rest.is_empty() && own.split('.').count() <= 3 && own.len() <= 40)
 }
 
+/// Finds an already open browser tab for a site by its window title, so the same site is not opened twice. Returns the
+/// index in `titles`, which are the titles of the open browser windows.
+pub fn tab_for(titles: &[String], wanted: &str) -> Option<usize> {
+    let asked = wanted.trim().to_lowercase();
+    if asked.is_empty() {
+        return None;
+    }
+    let address = site(wanted);
+    let host = address.as_deref().and_then(|u| u.split('/').nth(2)).unwrap_or("").trim_start_matches("www.").to_lowercase();
+    let name = host.split('.').next().unwrap_or("").to_string();
+    let mut needles: Vec<String> = vec![asked.clone()];
+    if !(name.is_empty() || matches!(name.as_str(), "x" | "mail" | "docs" | "drive" | "calendar" | "maps" | "translate" | "studio" | "web" | "console")) {
+        needles.push(name);
+    }
+    if host.split('.').count() >= 2 && !matches!(host.as_str(), "google.com" | "youtube.com") {
+        needles.push(host.clone());
+    }
+    needles.retain(|n| n.chars().count() >= 3);
+    if needles.is_empty() {
+        return None;
+    }
+    // A title like "YouTube" or "React – The library for web UIs" is enough; an unrelated page on the same site is not.
+    titles.iter().position(|title| {
+        let lower = title.to_lowercase();
+        needles.iter().any(|needle| lower.contains(needle))
+    })
+}
+
 /// The address of a search. Unknown places search Google for that site's name too.
 pub fn search(query: &str, place: &str) -> (String, &'static str) {
     let place = place.trim().to_lowercase();
@@ -412,6 +440,18 @@ mod tests {
         for bad in ["https://evil.example/?camera=Sony", "https://evil.example/sony", "https://my.camera.is.sony.evil.example/"] {
             assert!(!harmless(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_open_browser_tab_of_the_same_site_is_found() {
+        let titles = vec!["New Tab - Google Chrome".to_string(), "YouTube - Google Chrome".to_string(), "GitHub - Google Chrome".to_string()];
+        assert_eq!(tab_for(&titles, "YouTube"), Some(1));
+        assert_eq!(tab_for(&titles, "https://www.youtube.com/"), Some(1));
+        assert_eq!(tab_for(&titles, "github"), Some(2));
+        assert_eq!(tab_for(&titles, "react.dev"), None);
+        assert_eq!(tab_for(&titles, ""), None);
+        // A single letter site such as x.com must not match every title.
+        assert_eq!(tab_for(&titles, "x"), None);
     }
 
     #[test]

@@ -61,6 +61,6 @@ export async function openJarvis({ config, google, port, browser = "" }) {
     const emit = (event, payload) => js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: ${JSON.stringify(event)}, payload: ${JSON.stringify(payload)} })`);
     const text = () => js(`document.querySelector('[data-testid=companion]')?.innerText ?? ''`);
     await until("the start", () => js(`!!document.querySelector('.pill .pill-button')`));
-    return { dir, errors, cdp, js, invoke, emit, text, close };
+    return { dir, pid: app.pid, errors, cdp, js, invoke, emit, text, close };
   } catch (e) { await close(); throw e; }
 }

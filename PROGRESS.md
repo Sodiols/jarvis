@@ -1,6 +1,19 @@
 # Progress and handover
 
-Last updated 2026-12-27.
+Last updated 2026-12-28.
+
+## V9 (in progress, branch `v9` in `.claude/worktrees/jarvis-v7`)
+
+Base: `d4a82d7678005f7bfddb6e72a8085883fb6bdb95` (same as GitHub master) plus the preserved local "Hey JARVIS" wake-word work. Backup of the working tree is in the main project folder under `.backup/`.
+
+- **BUADive parity inventory:** [docs/BUADIVE_PARITY.md](docs/BUADIVE_PARITY.md), pinned to BUADive `fca26c6`. Results: [docs/V9_TEST_RESULTS.md](docs/V9_TEST_RESULTS.md).
+- **New: incremental speech steering.** `core/src/steer.rs` reads a growing sentence and sends it on about every three words, with early dispatch for clear two-word commands, held incomplete lead-ins, held trailing words, revised hypotheses, and Stop/Hold/Prepare decisions. `live.rs` feeds it from the owner's partial transcript; `LiveHost::steer` sends partial and final deltas to the running job as news, stops or holds at once, and warms the model on filler. Tested by 7 unit tests and one V8 integration test.
+- **New: local 48-tile visual change detection.** `core/src/cv.rs` builds a 96 x 54 brightness and edge picture and compares 48 tiles, with change and settle thresholds and a short trace line. `sight::differs` now uses it next to the existing fine check. Tested by 6 unit tests; not measured on the real desktop.
+- **New: nested task stack and interruption.** `core/src/agenda.rs` keeps a stack of goals. New substantial requests pause the active goal; "scratch that" / "scratch this" drops the active goal and resumes the previous one; "don't do the previous task" drops the paused one; "scratch the first task" drops the original; Stop clears the stack; mid-sentence reversals and corrections replace in place. Wired through `session.rs` (`Heard::Scratch`, `DropPrevious`, `DropOriginal`, `Replace`) and `engine.rs`. Tested by 8 agenda unit tests and 1 session test.
+- **New: semantic waits.** `wait_for`, `wait_gone` and `watch_id` tools in `tools.rs`, with parsing for "wait until X appears", "wait for X to disappear", "watch for X". Uses Windows UI Automation control names and text, with cancellation. Unit/compile level only; no real window test yet.
+- **New: provider catalog.** `core/src/providers.rs` lists Codex, Claude Code, Antigravity, Cursor, OpenCode, Grok, Kiro, Pi, OpenAI, Anthropic and Gemini with executable discovery, login status for the CLIs that report it, fallback models, effort levels and HTTP request builders. Config stores `provider`, `provider_model` and `provider_effort`; Settings has a provider section; `providers`, `uia-dump` and `net-check` CLI commands were added. Selection is not yet wired into chat routing and no real API request was sent.
+- **New: palette/sidebar pass.** `index.css` uses the close neutral palette and a 224 px sidebar; companion entry animation added. No visual verification.
+- **Still open:** wiring chosen providers into chat, CLI/ACP adapters, notch and companion visual redesign with screenshots, agent cursor, browser tab reuse, Blender/CapCut/Excalidraw/Google Docs demo workflows, MCP, installer, updates and most CLI commands. The parity file lists every row.
 
 ## V8.1 (on master)
 

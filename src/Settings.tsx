@@ -1,12 +1,14 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { playVoice } from "./live.ts";
-import { api, type Boot, type Config, type GoogleUse, type Snapshot } from "./api.ts";
+import { api, frontendBuildMs, type Boot, type Config, type GoogleUse, type ProviderHealth, type ProviderModel, type ProviderStatus, type Snapshot } from "./api.ts";
 import { Character, CHARACTERS } from "./Character.tsx";
+import { Mcp } from "./McpSettings.tsx";
 import type { CoreState, Task } from "./state.ts";
 
 /** What belongs to the owner, and how JARVIS behaves. */
 export const YOURS = ["History", "Day", "Memory", "Knowledge"] as const;
-export const SETTINGS = ["Start", "You", "Look", "Voice", "AI", "Offline", "Keys", "Screen", "Hands", "Connections", "Permissions", "Behaviour", "Usage", "About"] as const;
+export const SETTINGS = ["Start", "You", "Look", "Voice", "AI", "Providers", "Offline", "Keys", "Screen", "Hands", "Connections", "MCP", "Permissions", "Behaviour", "Usage", "About"] as const;
 export type Section = (typeof YOURS)[number] | (typeof SETTINGS)[number];
 
 const link = "link";
@@ -102,7 +104,7 @@ function Keys({ label, value, save }: { label: string; value: string; save: (v: 
 
 export const TRY = ["Visually explain how a black hole works", "What is this?", "Float this window", "Remind me in 20 minutes to stretch", "Open YouTube", "What is on my screen?"];
 
-const SIZES: [Config["companion_size"], string, string][] = [["full", "Bar", "A bar with everything on it. Answers open above it."], ["small", "Small", "Only the character, with a speech bubble. Tools show when you point at him."], ["cursor", "At the mouse", "Follows your mouse and never gets in the way of a click."]];
+const SIZES: [Config["companion_size"], string, string][] = [["full", "Bar", "A bar with everything on it. Answers open above it."], ["small", "Small", "Only the character, with a speech bubble. Tools show when you point at him."], ["cursor", "At the mouse", "Follows your mouse and never gets in the way of a click."], ["notch", "Notch", "A dynamic notch at the top of the screen. Expands into the conversation, plan, tools and reply."]];
 
 /** Choosing who he is. The one under the mouse shows how he moves. */
 function Looks({ value, set }: { value: Config["companion_look"]; set: (v: Config["companion_look"]) => void }) {
@@ -146,6 +148,186 @@ function KeyBox({ hasKey, setKey }: { hasKey: boolean; setKey: SettingsProps["se
 
 const keyText = "While this is on, what you say and type to me goes to Google, and so does anything you ask me to look up. Simple commands such as \"open Chrome\" stay on this PC when typed. With a free key, Google may use it to improve its products.";
 const VOICES: [string, string][] = [["Charon", "Charon, informative"], ["Orus", "Orus, firm"], ["Algieba", "Algieba, smooth"], ["Iapetus", "Iapetus, clear"], ["Puck", "Puck, upbeat"], ["Fenrir", "Fenrir, lively"], ["Kore", "Kore, firm"], ["Aoede", "Aoede, breezy"]];
+
+interface TestState { testing: boolean; ok?: boolean; model?: string; latency_ms?: number; error?: string | null; at_ms?: number }
+
+function Providers({ config, save }: { config: Config; save: (change: Partial<Config>) => Promise<boolean> }) {
+  const [list, setList] = useState<ProviderStatus[]>([]);
+  const [health, setHealth] = useState<Record<string, ProviderHealth>>({});
+  const [problem, setProblem] = useState("");
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [models, setModels] = useState<Record<string, ProviderModel[]>>({});
+  const [modelsError, setModelsError] = useState<Record<string, string>>({});
+  const asked = useRef<Record<string, string>>({});
+  const [testStates, setTestStates] = useState<Record<string, TestState>>({});
+  const [batch, setBatch] = useState<{ running: boolean; done: number; total: number; summary: string }>({ running: false, done: 0, total: 0, summary: "" });
+  const [now, setNow] = useState(Date.now());
+  const enabled = (id: string) => !config.disabled_providers.includes(id);
+  const applyHealth = (list: ProviderHealth[]) => setHealth(Object.fromEntries(list.map((h) => [h.id, h])));
+  const refresh = () => { api.providers().then(setList, (e) => setProblem(String(e))); api.providerHealth().then(applyHealth, (e) => setProblem(String(e))); };
+
+  useEffect(() => {
+    void refresh();
+    const off = listen("providers", () => void refresh());
+    return () => { void off.then((stop) => stop()); };
+  }, []);
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  // Reads each provider's model list once after a key is stored. It never runs during render.
+  useEffect(() => {
+    for (const p of list) {
+      if (p.command !== "http" || !p.key_set || !enabled(p.id)) continue;
+      const stamp = `${p.id}:${p.key_set}`;
+      if (models[p.id] || asked.current[p.id] === stamp) continue;
+      asked.current[p.id] = stamp;
+      void api.providerModels(p.id).then(
+        (m) => { setModels((mm) => ({ ...mm, [p.id]: m })); setModelsError((e) => { const next = { ...e }; delete next[p.id]; return next; }); },
+        (e) => { setModelsError((err) => ({ ...err, [p.id]: String(e) })); setModels((mm) => ({ ...mm, [p.id]: p.models })); },
+      );
+    }
+  }, [list, config.disabled_providers, models]);
+
+  const testOne = async (id: string): Promise<boolean> => {
+    const label = list.find((p) => p.id === id)?.label ?? id;
+    setTestStates((t) => ({ ...t, [id]: { testing: true } }));
+    setProblem("");
+    try {
+      const r = await api.testProvider(id);
+      setTestStates((t) => ({ ...t, [id]: { testing: false, ok: r.ok, model: r.model, latency_ms: r.latency_ms, error: r.error, at_ms: Date.now() } }));
+      if (!r.ok) setProblem(`${label}: ${r.error || "The test failed."}`);
+      return r.ok;
+    } catch (e) {
+      const why = String(e);
+      setTestStates((t) => ({ ...t, [id]: { testing: false, ok: false, error: why, at_ms: Date.now() } }));
+      setProblem(`${label}: ${why}`);
+      return false;
+    } finally {
+      void api.providerHealth().then(applyHealth, () => {});
+    }
+  };
+  const testAll = async () => {
+    const targets = list.filter((p) => p.command === "http" && p.key_set && enabled(p.id));
+    if (!targets.length) { setProblem("No enabled provider has a saved key to test."); return; }
+    setProblem("");
+    setBatch({ running: true, done: 0, total: targets.length, summary: "" });
+    let done = 0;
+    let ok = 0;
+    await Promise.all(targets.map(async (p) => {
+      const passed = await testOne(p.id);
+      done += 1;
+      if (passed) ok += 1;
+      setBatch({ running: true, done, total: targets.length, summary: "" });
+    }));
+    setBatch({ running: false, done, total: targets.length, summary: `Tested ${done} providers: ${ok} connected, ${done - ok} failed.` });
+  };
+  const saveKey = (id: string, key: string | null) => api.setProviderKey(id, key).then(() => {
+    setDraft((d) => ({ ...d, [id]: "" }));
+    setModels((m) => { const next = { ...m }; delete next[id]; return next; });
+    setModelsError((m) => { const next = { ...m }; delete next[id]; return next; });
+    setTestStates((t) => { const next = { ...t }; delete next[id]; return next; });
+    delete asked.current[id];
+    void refresh();
+  }, (e) => setProblem(String(e)));
+  const toggleEnabled = (id: string, on: boolean) => {
+    const next = on ? config.disabled_providers.filter((x) => x !== id) : [...config.disabled_providers, id];
+    void save({ disabled_providers: next });
+  };
+  const cardList = list.filter((p) => p.command === "http");
+  return (
+    <>
+      <Row title="Provider routing" about="Manual uses the provider chosen below. Automatic picks by the request.">
+        <Pick label="Provider routing" value={config.provider_routing} set={(v) => void save({ provider_routing: v as Config["provider_routing"] })} options={[["manual", "Manual"], ["auto", "Automatic"]]} />
+      </Row>
+      <Row title="Free only" about="When on, only free providers and free models are used.">
+        <Switch label="Free only" on={config.free_only} set={(on) => void save({ free_only: on })} />
+      </Row>
+      <Row title="Test all providers" about="Sends one harmless request to each enabled provider that has a saved key.">
+        <div className="flex items-center gap-3">
+          <button className="btn btn-main" disabled={batch.running} onClick={() => void testAll()}>{batch.running ? `Testing ${batch.done}/${batch.total}...` : "Test All Providers"}</button>
+          <span role="status" aria-live="polite" className="text-xs text-muted">{batch.running ? `Testing connection... ${batch.done} of ${batch.total} done` : batch.summary}</span>
+        </div>
+      </Row>
+      {problem && <p role="alert" className="text-bad">{problem}</p>}
+      <div className="grid gap-4 mt-4">
+        {cardList.map((p) => {
+          const h: Partial<ProviderHealth> = health[p.id] || {};
+          const ts = testStates[p.id];
+          const testing = ts?.testing === true;
+          const ms = testing ? null : (h.latency_ms ?? (ts?.ok ? ts.latency_ms : null));
+          const lastOkMs = h.last_success_ms ?? (ts?.ok ? ts.at_ms : null);
+          const lastOk = lastOkMs ? new Date(lastOkMs).toLocaleString() : "never";
+          const cooldown = h.cooldown_until_ms && h.cooldown_until_ms > now ? `${Math.ceil((h.cooldown_until_ms - now) / 1000)}s` : "none";
+          const disabled = !enabled(p.id);
+          const msList = (models[p.id] ?? p.models);
+          const currentModel = config.provider === p.id ? (config.provider_model || msList[0]?.id || "") : (msList[0]?.id || "");
+          const options = !currentModel || msList.some((m) => m.id === currentModel) ? msList : [{ id: currentModel, name: currentModel, description: "", supported_efforts: [] }, ...msList];
+          const status = disabled ? "Disabled" : testing ? "testing" : (h.status && h.status !== "unknown" ? h.status : (p.key_set ? "ready" : "no key"));
+          const statusClass = disabled ? "text-muted" : testing ? "text-accent" : (status === "ok" ? "text-ok" : ["error", "cooldown", "rate_limited"].includes(status) ? "text-bad" : "text-muted");
+          return (
+            <div key={p.id} className="rounded-xl border border-border p-4 space-y-2" data-testid={`provider-card-${p.id}`}>
+              <div className="flex items-center justify-between">
+                <strong>{p.label}</strong>
+                <span className={statusClass} data-testid={`provider-status-${p.id}`}>{status}</span>
+              </div>
+              <p className="text-xs text-muted">{p.command === "http" ? (p.key_set ? "Key stored in Windows, encrypted" : "Needs your own API key") : (p.installed ? "Installed" : "Not installed")} · {p.protocol}</p>
+              {p.command === "http" && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  {p.key_set ? (
+                    <>
+                      <span className="text-xs text-muted">Key: ••••••••</span>
+                      <button className={link} onClick={() => void saveKey(p.id, null)}>Delete key</button>
+                    </>
+                  ) : (
+                    <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); void saveKey(p.id, draft[p.id] ?? ""); }}>
+                      <input type="password" autoComplete="off" spellCheck={false} aria-label={`${p.label} key`} placeholder="Paste API key" value={draft[p.id] ?? ""} onChange={(e) => setDraft((d) => ({ ...d, [p.id]: e.target.value }))} className="line-field w-48" />
+                      <button className="btn btn-main" disabled={!(draft[p.id] ?? "").trim()}>Save key</button>
+                    </form>
+                  )}
+                </div>
+              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs">Enabled</span>
+                <Switch label={`Enable ${p.label}`} on={enabled(p.id)} set={(on) => toggleEnabled(p.id, on)} disabled={p.command === "http" ? !p.key_set : !p.installed} />
+                <button className={link} disabled={p.command === "http" ? (!p.key_set || (config.free_only && !p.free) || !enabled(p.id)) : (!p.installed || !enabled(p.id))} onClick={() => void save({ provider: p.id, provider_model: (msList[0]?.id ?? "") })}>{config.provider === p.id ? "Selected" : "Use"}</button>
+                <button className={link} disabled={testing || (p.command === "http" ? (!p.key_set || !enabled(p.id)) : (!p.installed || !enabled(p.id)))} onClick={() => void testOne(p.id)}>{testing ? "Testing..." : "Test"}</button>
+              </div>
+              <div role="status" aria-live="polite" data-testid={`provider-test-${p.id}`} className="text-xs">
+                {testing ? <span className="text-accent">Testing connection...</span>
+                  : ts && ts.ok ? <span className="text-ok" data-testid={`provider-result-${p.id}`}>Connected · Model: {ts.model || "default"} · {ts.latency_ms} ms · Last success: {new Date(lastOkMs ?? ts.at_ms ?? Date.now()).toLocaleString()}</span>
+                  : ts && !ts.ok ? <span className="text-bad" data-testid={`provider-result-${p.id}`}>Test failed: {ts.error || "The provider did not answer."}</span>
+                  : <span className="text-muted">Not tested in this session.</span>}
+              </div>
+              {msList.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs">Model</span>
+                  <select aria-label={`${p.label} model`} value={currentModel} onChange={(e) => void save({ provider: p.id, provider_model: e.target.value })} className="line-field">
+                    {options.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+                  </select>
+                </div>
+              )}
+              {modelsError[p.id] && <p className="text-xs text-warn">Model list could not be read: {modelsError[p.id]} Showing the built-in list.</p>}
+              {config.provider === p.id && p.supports_effort && p.effort_levels.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs">Reasoning effort</span>
+                  <select aria-label={`${p.label} reasoning effort`} value={config.provider_effort} onChange={(e) => void save({ provider_effort: e.target.value })} className="line-field">
+                    {p.effort_levels.map((e) => <option key={e} value={e}>{e[0]!.toUpperCase() + e.slice(1)}</option>)}
+                  </select>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2 text-xs text-muted" data-testid={`provider-health-${p.id}`}>
+                <div>Latency: {testing ? "testing..." : ms != null ? `${ms} ms` : "not measured"}</div>
+                <div>Last success: {lastOk}</div>
+                <div>Rate limit: {h.rate_limited ? "limited" : "none"}</div>
+                <div>Cooldown: {cooldown}</div>
+                {h.remaining_quota && <div>Quota: {h.remaining_quota}</div>}
+                {h.last_error && <div className="col-span-2 text-bad">{h.last_error}</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
 
 export function Settings(p: SettingsProps) {
   const { section, go, boot, config, tasks, hasKey, setKey, save } = p;
@@ -233,6 +415,17 @@ export function Settings(p: SettingsProps) {
           <Row title="Google key" about="Kept in Windows Credential Manager. I can use it but never show it."><KeyBox hasKey={hasKey} setKey={setKey} /></Row>
           {googleSwitch}
           <Row title="Gemma on this PC" about="Understands free speech and typing without the internet. It can be wrong."><Switch label="Gemma on this PC" on={config.ai_enabled} disabled={!boot.can_think} set={(on) => void save({ ai_enabled: on })} /></Row>
+          <Heading>Providers</Heading>
+          <p className="pb-2 text-muted">Vendor programs already on this PC, and HTTP providers with your own key. JARVIS never reads their sign-in files.</p>
+          <Row title="Manage providers" about="Open the AI providers dashboard."><button className={link} onClick={() => go("Providers")}>Open</button></Row>
+        </>
+      );
+    case "Providers":
+      return (
+        <>
+          <Heading>AI providers</Heading>
+          <p className="pb-2 text-muted">Gemini, Groq, OpenRouter and local Gemma. Keys stay in Windows Credential Manager. Test each provider before use.</p>
+          <Providers config={config} save={save} />
         </>
       );
     case "Offline":
@@ -252,6 +445,7 @@ export function Settings(p: SettingsProps) {
           <Heading>Voice</Heading>
           {googleSwitch}
           {voiceRow}
+          <Row title="Hey JARVIS" about={`Say “Hey JARVIS” and your request, from anywhere in the room. For that the microphone stays open. What it hears is checked on this PC and forgotten at once; only after my name do I listen${google ? ", and then your voice goes to Google as usual" : ""}. Off while this PC is locked. Anybody who says it can wake me, also on television.`}>{boot.can_wake ? <Switch label="Hey JARVIS" on={config.hey_jarvis} set={(on) => void save({ hey_jarvis: on })} /> : <Installed yes={false} />}</Row>
           {ownVoice}
           {myWords}
           <Row title="How I answer" about="Aloud I keep it short. The written version has the details."><Pick label="How I answer" value={config.answer_mode} set={(v) => void save({ answer_mode: v as Config["answer_mode"] })} options={[["both", "Speak and write"], ["speak", "Speak only"], ["write", "Write only"]]} /></Row>
@@ -275,6 +469,8 @@ export function Settings(p: SettingsProps) {
           <Row title="Record the computer's sound"><Switch label="Record the computer's sound" on={config.record_sound} set={(on) => void save({ record_sound: on })} /></Row>
         </>
       );
+    case "MCP":
+      return <Mcp />;
     case "Connections":
       return (
         <>
@@ -310,6 +506,8 @@ export function Settings(p: SettingsProps) {
         <>
           <Heading>About</Heading>
           <Row title="JARVIS"><span>Version {boot.version}</span></Row>
+          <Row title="Application build" about="When this JARVIS executable was built."><span data-testid="build-app">{boot.build_ms ? new Date(boot.build_ms).toLocaleString() : "unknown"}</span></Row>
+          <Row title="Interface build" about="When this interface bundle was built. It should be close to the application build time."><span data-testid="build-ui">{frontendBuildMs ? new Date(frontendBuildMs).toLocaleString() : "unknown"}</span></Row>
           <Row title="Created by" about="Full-stack developer from Sylhet, Bangladesh."><button type="button" className={link} onClick={() => void api.openLink("https://sodiol-sayem.vercel.app").catch(() => {})}>Sodiol Sayem</button></Row>
           <Row title="Your data" about="History, tasks, memories and settings, stored only on this PC."><p className="selectable font-mono text-xs break-all">{boot.folder}</p></Row>
           <Row title="Built with" about="Gemma 4 by Google (Apache 2.0), Whisper by OpenAI (MIT), llama.cpp and whisper.cpp (MIT), KaTeX (MIT), Tauri (MIT or Apache 2.0). Weather data by Open-Meteo.com (CC BY 4.0)." />

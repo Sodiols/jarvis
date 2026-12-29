@@ -8,6 +8,7 @@ const handTracker = { name: "hand-tracker", configResolved() { for (const f of [
 
 export default defineConfig({
   plugins: [handTracker, react(), tailwindcss()],
+  define: { __BUILD_MS__: JSON.stringify(Date.now()) },
   clearScreen: false,
   server: { port: 1420, strictPort: true, host: "127.0.0.1", watch: { ignored: ["**/src-tauri/**"] } },
   build: { target: "chrome120" },

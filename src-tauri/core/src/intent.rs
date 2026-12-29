@@ -40,7 +40,7 @@ pub fn parse(input: &str, now: &ZonedDateTime) -> Option<Intent> {
         _ => text,
     };
     // Before "show" is dropped, because "show me where" and "show my latest" mean something.
-    if let Some(intent) = on_screen(text).or_else(|| latest(text)).or_else(|| pressing(text)) {
+    if let Some(intent) = on_screen(text).or_else(|| latest(text)).or_else(|| pressing(text)).or_else(|| waiting(text)) {
         return Some(intent);
     }
     let text = after(text, &["show me", "show"]).unwrap_or(text);
@@ -145,8 +145,27 @@ pub fn parse(input: &str, now: &ZonedDateTime) -> Option<Intent> {
         return intent("memory.search", json!({ "query": rest }));
     }
     if let Some(rest) = after(text, &["forget memory", "forget"]) {
-        let id: i64 = rest.trim_start_matches('#').parse().ok()?;
-        return intent("memory.forget", json!({ "id": id }));
+        if let Ok(id) = rest.trim_start_matches('#').parse::<i64>() {
+            return intent("memory.forget", json!({ "id": id }));
+        }
+        // Only preference phrases are accepted as words; other "forget ..." requests are left alone.
+        if let Some(query) = crate::memory::forget_query(&format!("forget {rest}")) {
+            return intent("memory.forget", json!({ "query": query }));
+        }
+        return None;
+    }
+    if crate::memory::refers_to_previous(text) {
+        // Handled by the engine, which has the history. This marker keeps the phrase away from other rules.
+        return intent("repeat.previous", json!({}));
+    }
+    if crate::memory::asks_same_folder(text) {
+        return intent("path.open", json!({ "place": "same as yesterday" }));
+    }
+    if let Some(found) = browser_command(text) {
+        return Some(found);
+    }
+    if ["show mcp servers", "list mcp servers", "mcp servers"].contains(&text.trim().trim_end_matches(['.', '!', '?', ' '])) {
+        return intent("mcp.servers", json!({}));
     }
     if let Some(rest) = after(text, &["open a new", "open another", "launch a new", "start a new"]) {
         let rest = rest.trim_end_matches(" window").trim();
@@ -193,6 +212,82 @@ pub fn parse(input: &str, now: &ZonedDateTime) -> Option<Intent> {
         }
         return (!rest.is_empty())
             .then(|| Intent { tool: "files.search", args: json!({ "name": rest }) });
+    }
+    None
+}
+
+/// Browser commands that work on the page itself, not just by opening an address.
+fn browser_command(text: &str) -> Option<Intent> {
+    let lower = text.trim().to_lowercase();
+    let sentence = lower.trim_end_matches(['.', '!', '?', ' ']);
+    let intent = |tool: &'static str, args: Value| Some(Intent { tool, args });
+    if ["show browser tabs", "list browser tabs", "browser tabs", "which tabs are open", "what tabs are open", "what tabs do i have open"].contains(&sentence) {
+        return intent("browser.tabs", json!({}));
+    }
+    if ["read the browser page", "read the current browser page", "read the page in the browser", "read this page in the browser", "read this browser page"].contains(&sentence) {
+        return intent("browser.read", json!({}));
+    }
+    if ["screenshot the browser page", "screenshot the page", "take a screenshot of the browser page", "take a screenshot of the page", "capture the browser page"].contains(&sentence) {
+        return intent("browser.screenshot", json!({}));
+    }
+    for (phrase, how) in [
+        ("scroll down the page", "down"), ("scroll the page down", "down"), ("scroll the page up", "up"), ("scroll up the page", "up"),
+        ("scroll to the top of the page", "top"), ("scroll to the top", "top"), ("scroll to the bottom of the page", "bottom"), ("scroll to the bottom", "bottom"),
+    ] {
+        if sentence == phrase {
+            return intent("browser.scroll", json!({ "how": how }));
+        }
+    }
+    // "open <address> in the jarvis browser"
+    for lead in ["open ", "go to ", "navigate to "] {
+        if let Some(rest) = sentence.strip_prefix(lead) {
+            for tail in [" in the jarvis browser", " in jarvis browser", " in jarvis's browser", " in your browser tab"] {
+                if let Some(address) = rest.strip_suffix(tail).map(str::trim).filter(|a| !a.is_empty()) {
+                    return intent("browser.open", json!({ "url": address }));
+                }
+            }
+        }
+    }
+    // "click the button Sign in on the page" and "click the second result on the page"
+    if let Some(rest) = sentence.strip_suffix(" on the page") {
+        if let Some(what) = rest.strip_prefix("click ").or_else(|| rest.strip_prefix("press ")) {
+            let role = ["button", "link", "checkbox", "textbox", "tab"].iter().find_map(|r| {
+                let pad = format!("{r} ");
+                what.strip_prefix(&pad).map(|n| (*r, n.trim()))
+            });
+            if let Some((role, name)) = role {
+                if !name.is_empty() {
+                    return intent("browser.click", json!({ "text": name, "role": role, "index": 1 }));
+                }
+            }
+            // Ordinal: "the second result"
+            let words: Vec<&str> = what.split_whitespace().collect();
+            let ordinal = words.first().and_then(|w| match w.trim_start_matches("the ") {
+                "first" | "1st" => Some(1), "second" | "2nd" => Some(2), "third" | "3rd" => Some(3), "fourth" | "4th" => Some(4), "fifth" | "5th" => Some(5),
+                _ => w.parse::<usize>().ok(),
+            });
+            if let Some(index) = ordinal {
+                let name = words[1..].join(" ");
+                if !name.is_empty() {
+                    let name = name.split_whitespace().filter(|w| !["result", "results", "item", "link", "entry"].contains(w)).collect::<Vec<_>>().join(" ");
+                    if !name.is_empty() {
+                        return intent("browser.click", json!({ "text": name, "index": index }));
+                    }
+                }
+            }
+            if !what.is_empty() {
+                return intent("browser.click", json!({ "text": what, "index": 1 }));
+            }
+        }
+        if let Some(what) = rest.strip_prefix("type ") {
+            if let Some((typed, into)) = what.split_once(" into ") {
+                let into = into.trim();
+                let into = into.strip_prefix("the ").unwrap_or(into);
+                if !typed.trim().is_empty() && !into.is_empty() {
+                    return intent("browser.type", json!({ "text": typed.trim(), "into": into }));
+                }
+            }
+        }
     }
     None
 }
@@ -352,6 +447,25 @@ fn typing(text: &str) -> Option<Intent> {
     let (words, into) = named.map_or((rest, None), |(words, field)| (words, Some(field)));
     let words = words.strip_prefix('"').and_then(|w| w.trim_end_matches(['.', ' ']).strip_suffix('"')).unwrap_or(words);
     (!words.is_empty()).then(|| Intent { tool: "input.type", args: json!({ "text": words, "into": into }) })
+}
+
+/// Semantic waits: "wait until the export dialog appears", "wait for the loading message to go", "watch for the Save button".
+fn waiting(text: &str) -> Option<Intent> {
+    let (rest, watch) = if let Some(r) = after(text, &["watch for", "watch until"]) {
+        (r, true)
+    } else {
+        (after(text, &["wait until", "wait for"])?, false)
+    };
+    let lower = rest.to_lowercase();
+    let gone_tails = [" to disappear", " to go away", " to close", " is gone", " has gone", " disappears", " goes away", " closes", " is closed", " disappear", " close"];
+    let appear_tails = [" to appear", " to show up", " to pop up", " to open", " to load", " to finish", " to be ready", " appears", " shows up", " pops up", " opens", " loads", " is visible", " is ready", " finishes"];
+    let (tail, gone) = gone_tails.iter().find(|t| lower.ends_with(**t)).map(|t| (*t, true)).or_else(|| appear_tails.iter().find(|t| lower.ends_with(**t)).map(|t| (*t, false)))?;
+    let what = rest[..rest.len() - tail.len()].trim().trim_matches(['.', '!', '?', ',']).trim();
+    if what.is_empty() {
+        return None;
+    }
+    let tool = if watch { "watch_id" } else if gone { "wait_gone" } else { "wait_for" };
+    Some(Intent { tool, args: json!({ "what": what, "timeout": 15 }) })
 }
 
 /// Keys, buttons and checkboxes: "press enter", "click the settings button", "tick remember me".

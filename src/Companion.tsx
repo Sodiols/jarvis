@@ -7,6 +7,7 @@ import { look } from "./Core.tsx";
 import { Icon } from "./Icon.tsx";
 import { JobCard } from "./JobCard.tsx";
 import { drawingIn, Markdown, Sources, type Source } from "./Markdown.tsx";
+import { Notch } from "./Notch.tsx";
 import { copyable } from "./Panel.tsx";
 import { applyLook } from "./power.ts";
 import { hush } from "./speech.ts";
@@ -45,7 +46,7 @@ export function Companion() {
   const hidden = useRef(false);
 
   const accepted = useCallback((task: Task) => setTasks((list) => mergeTask(list, task)), []);
-  const voice = useVoice({ config, tasks, canHear: boot?.can_hear ?? false, hasKey, problem: setProblem, accepted });
+  const voice = useVoice({ config, tasks, canHear: boot?.can_hear ?? false, canWake: boot?.can_wake ?? false, hasKey, problem: setProblem, accepted });
   const { talk, say, send, tell, quiet, attempt, retryGoogle } = voice;
   const mode = config?.companion_size ?? "full";
 
@@ -53,7 +54,7 @@ export function Companion() {
   const answer = tasks.find((t) => t.created_at >= born && t.id > closed && (t.origin === "owner" || (t.origin === "live" && t.tool !== "chat")) && isWritten(t) && (t.result || t.progress || (t.status === "FAILED" && t.error)));
   const readable = answer && config?.answer_mode !== "speak" ? answer : undefined;
   // Drawings get a panel of their own, and so does everything to read when he is too small to hold it.
-  const floats = !!readable && (mode !== "full" || !!drawingIn(readable.result ?? readable.progress ?? ""));
+  const floats = !!readable && ((mode !== "full" && mode !== "notch") || !!drawingIn(readable.result ?? readable.progress ?? ""));
   const opened = useRef(0);
   useEffect(() => {
     if (!readable || !floats || stage || opened.current === readable.id) return;
@@ -161,7 +162,7 @@ export function Companion() {
   }, [rest, lastDone]);
 
   // He stands still, and next to the mouse can be clicked, only while something waits for a click.
-  const stays = typing || waiting.length > 0 || due.length > 0 || !!problem || voice.asking;
+  const stays = typing || waiting.length > 0 || due.length > 0 || !!problem || voice.asking || mode === "notch";
   useEffect(() => { if (boot) void api.companionHold(stays); }, [boot, stays, mode]);
 
   // Something needs the owner: come up even if they had hidden him.
@@ -228,9 +229,10 @@ export function Companion() {
   );
   /** What is open to the outside right now: the microphone, the screen, and whether anything goes to Google. */
   const cloud = voice.mic === "live" || sight || active.some((t) => t.data?.["by"] === "google" || (voice.google && t.tool === "chat"));
-  const signs = (voice.mic === "live" || voice.mic === "listening" || sight || cloud) && (
+  const signs = (voice.mic === "live" || voice.mic === "listening" || sight || cloud || voice.waiting) && (
     <span className="signs" data-testid="signs">
       {(voice.mic === "live" || voice.mic === "listening") && <span data-on={!voice.muted}>{voice.muted ? "Mic muted" : "Mic on"}</span>}
+      {voice.waiting && !cloud && <span data-ear title="The microphone is open for his name. Nothing leaves this PC.">Say &ldquo;Hey JARVIS&rdquo;</span>}
       {sight && <span data-on>Google sees this window</span>}
       {cloud && !sight && <span data-on>{voice.mic === "live" ? "Voice goes to Google" : "Asking Google"}</span>}
     </span>
@@ -248,6 +250,23 @@ export function Companion() {
   );
   const character = (size: number) => <Character look={config.companion_look} size={size} state={state} level={voice.speaking && !voice.level ? 0.35 : voice.level} />;
   const label = place ? `Working in ${place}` : look[state].label;
+
+  if (mode === "notch") {
+    return (
+      <Notch
+        state={state} config={config} tasks={tasks} step={step} line={line} answer={show} words={words}
+        phaseArgs={{ paused, speaking: voice.speaking, asking: voice.asking, waiting: waiting.length, mic: voice.mic, recording: !!recording, hasProblem: !!problem }}
+        level={voice.speaking && !voice.level ? 0.35 : voice.level} captions={voice.captions} stopped={active.length === 0} muted={voice.muted}
+        problems={problem} dueCount={due.length} recording={recording} cards={cards} typed={typed} typing={typing}
+        talkButton={talkButton} stopButton={stopButton} muteButton={muteButton}
+        onType={() => { setTyping(true); void api.companionShow(true, true).then(() => input.current?.focus()); }}
+        onHide={() => panel.current("hide")}
+        onOpen={() => void api.openDashboard()}
+        onDismiss={() => setProblem(null)}
+        onStop={() => { voice.silence(); if (works) void attempt(() => api.stopNow()); }}
+      />
+    );
+  }
 
   if (mode !== "full") {
     // A bubble beside him instead of a bar: what he says, hears or does, and nothing when there is nothing.

@@ -7,6 +7,7 @@ use jarvis_core::{
     live::{End, Output},
     record,
     resources::Snapshot,
+    screen,
     runs,
     store::{GoogleUse, Memory, Task, Todo},
     tools::{spoken_keys, Tool, TOOLS},
@@ -73,10 +74,23 @@ struct Boot {
     tools: &'static [Tool],
     can_think: bool,
     can_hear: bool,
+    can_wake: bool,
     has_google_key: bool,
     version: &'static str,
+    build_ms: i64,
     folder: String,
     recording: Option<record::State>,
+}
+
+/// When this executable was built, read from its own file time.
+fn exe_build_ms() -> i64 {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[tauri::command(async)]
@@ -84,7 +98,7 @@ fn boot(app: State<App>) -> Result<Boot, String> {
     let e = app.engine()?;
     let problems: Vec<_> = [&e.config_warning, &app.shortcut_problem].into_iter().flatten().cloned().collect();
     let warning = (!problems.is_empty()).then(|| problems.join(" "));
-    Ok(Boot { config: e.config(), warning, tasks: e.tasks()?, tools: TOOLS, can_think: e.can_think(), can_hear: e.can_hear(), has_google_key: e.has_google_key(), version: env!("CARGO_PKG_VERSION"), folder: e.folder(), recording: e.recording() })
+    Ok(Boot { config: e.config(), warning, tasks: e.tasks()?, tools: TOOLS, can_think: e.can_think(), can_hear: e.can_hear(), can_wake: e.can_wake(), has_google_key: e.has_google_key(), version: env!("CARGO_PKG_VERSION"), build_ms: exe_build_ms(), folder: e.folder(), recording: e.recording() })
 }
 
 #[tauri::command(async)]
@@ -278,12 +292,13 @@ fn set_google_key(app: State<App>, key: Option<String>) -> Result<Config, String
 
 /// Starts talking through Google. The channel carries his voice as raw bytes and everything else as JSON.
 #[tauri::command(async)]
-fn live_start(app: State<App>, events: Channel<InvokeResponseBody>) -> Result<(), String> {
+fn live_start(app: State<App>, events: Channel<InvokeResponseBody>, called: bool) -> Result<(), String> {
     let send = |events: &Channel<InvokeResponseBody>, event: serde_json::Value| {
         let _ = events.send(InvokeResponseBody::Json(event.to_string()));
     };
     let last = events.clone();
     app.engine()?.go_live(
+        called,
         move |output| match output {
             Output::Sound(pcm) => {
                 let _ = events.send(InvokeResponseBody::Raw(pcm));
@@ -300,6 +315,26 @@ fn live_start(app: State<App>, events: Channel<InvokeResponseBody>) -> Result<()
             send(&last, json!({ "kind": "ended", "message": end.message(), "retry": retry }));
         },
     )
+}
+
+/// Gets ready to hear his name, or stops.
+#[tauri::command(async)]
+fn listen_for_name(app: State<App>, on: bool) -> Result<(), String> {
+    app.engine()?.listen_for_name(on)
+}
+
+/// Whether the first words after a silence, as raw sound, call him.
+#[tauri::command(async)]
+fn is_called(app: State<App>, request: tauri::ipc::Request) -> Result<bool, String> {
+    let InvokeBody::Raw(pcm) = request.body() else { return Err("The sound did not arrive.".into()) };
+    app.engine()?.is_called(pcm)
+}
+
+/// The request that followed his name, as text.
+#[tauri::command(async)]
+fn hear_called(app: State<App>, request: tauri::ipc::Request) -> Result<String, String> {
+    let InvokeBody::Raw(sound) = request.body() else { return Err("The recording did not arrive.".into()) };
+    app.engine()?.hear_called(sound.clone())
 }
 
 #[tauri::command(async)]
@@ -419,12 +454,17 @@ pub(crate) fn place_companion(handle: &AppHandle) {
     let area = screen.work_area();
     let (left, top, right, bottom) = (area.position.x, area.position.y, area.position.x + area.size.width as i32, area.position.y + area.size.height as i32);
     let gap = (14.0 * scale) as i32;
-    let (x, y) = match (own, wanted.as_str()) {
-        // A dragged companion keeps the middle of its lower edge, so answers grow upwards from it.
-        (Some((x, y)), _) => (x - w / 2, y - h),
-        (_, "top") => ((left + right - w) / 2, top + gap),
-        (_, "bottom_right") => (right - w - gap, bottom - h - gap),
-        _ => ((left + right - w) / 2, bottom - h - gap),
+    let (x, y) = if config.companion_size == "notch" {
+        // The dynamic notch meets the top edge of the screen, like the reference's MacBook-style notch.
+        ((left + right - w) / 2, top)
+    } else {
+        match (own, wanted.as_str()) {
+            // A dragged companion keeps the middle of its lower edge, so answers grow upwards from it.
+            (Some((x, y)), _) => (x - w / 2, y - h),
+            (_, "top") => ((left + right - w) / 2, top + gap),
+            (_, "bottom_right") => (right - w - gap, bottom - h - gap),
+            _ => ((left + right - w) / 2, bottom - h - gap),
+        }
     };
     let put = PhysicalPosition { x: x.min(right - w).max(left), y: y.min(bottom - h).max(top) };
     // Beside the mouse only the size is set here; `follow` does the moving.
@@ -499,7 +539,165 @@ fn at_dashboard(handle: &AppHandle) -> bool {
     handle.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false))
 }
 
+/// The provider catalog, for Settings and for the `providers` command. Says whether a key is stored for the
+/// services that use the owner's own key; never returns the key itself.
+#[tauri::command(async)]
+fn providers(app: State<App>) -> Vec<jarvis_core::providers::ProviderStatus> {
+    let mut list = jarvis_core::providers::probe_all();
+    if let Ok(engine) = app.engine() {
+        let free_only = engine.config().free_only;
+        for p in &mut list {
+            if let Some(kind) = jarvis_core::providers::ProviderKind::from_id(&p.id) {
+                if kind.is_byok() {
+                    p.key_set = engine.has_provider_key(&p.id);
+                    if free_only {
+                        p.models.retain(|m| kind.model_is_free(&m.id));
+                    }
+                }
+            }
+        }
+    }
+    list
+}
+
+/// A local stand-in address used by automated tests. Empty means the vendor's real address.
+fn provider_base_url(id: &str) -> String {
+    let specific = format!("JARVIS_PROVIDER_BASE_URL_{}", id.to_ascii_uppercase());
+    std::env::var(&specific)
+        .or_else(|_| std::env::var("JARVIS_PROVIDER_BASE_URL"))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// The model the Test button uses: the chosen model for this provider, or its first model allowed by Free Only.
+fn test_model(kind: jarvis_core::providers::ProviderKind, config: &Config, id: &str) -> String {
+    if config.provider == id && !config.provider_model.trim().is_empty() {
+        return config.provider_model.trim().to_string();
+    }
+    let models = jarvis_core::providers::fallback_models(kind);
+    models
+        .iter()
+        .find(|m| !config.free_only || kind.model_is_free(&m.id))
+        .or_else(|| models.first())
+        .map_or(String::new(), |m| m.id.clone())
+}
+
+/// Stores or deletes the owner's key for one of the HTTP providers. The key never goes back to the window.
+#[tauri::command(async)]
+fn set_provider_key(app: State<App>, id: String, key: Option<String>) -> Result<jarvis_core::config::Config, String> {
+    app.engine()?.set_provider_key(&id, key.as_deref())
+}
+
+#[tauri::command(async)]
+fn mcp_servers(app: State<App>) -> Result<Vec<serde_json::Value>, String> {
+    Ok(jarvis_core::mcp_client::public_list(std::path::Path::new(&app.engine()?.folder())))
+}
+
+#[tauri::command(async)]
+fn mcp_presets(app: State<App>) -> Result<Vec<serde_json::Value>, String> {
+    Ok(jarvis_core::mcp_client::presets(std::path::Path::new(&app.engine()?.folder())))
+}
+
+#[tauri::command(async)]
+fn mcp_add(app: State<App>, server: serde_json::Value) -> Result<Vec<serde_json::Value>, String> {
+    let s = jarvis_core::mcp_client::Server::from_value(&server)?;
+    jarvis_core::mcp_client::add(std::path::Path::new(&app.engine()?.folder()), &s)
+}
+
+#[tauri::command(async)]
+fn mcp_remove(app: State<App>, id: String) -> Result<Vec<serde_json::Value>, String> {
+    jarvis_core::mcp_client::remove(std::path::Path::new(&app.engine()?.folder()), &id)
+}
+
+#[tauri::command(async)]
+fn mcp_update(app: State<App>, id: String, change: serde_json::Value) -> Result<Vec<serde_json::Value>, String> {
+    jarvis_core::mcp_client::update(std::path::Path::new(&app.engine()?.folder()), &id, &change)
+}
+
+#[tauri::command(async)]
+fn mcp_set_token(app: State<App>, id: String, token: Option<String>) -> Result<bool, String> {
+    jarvis_core::mcp_client::set_token(std::path::Path::new(&app.engine()?.folder()), &id, token.as_deref())
+}
+
+#[tauri::command(async)]
+fn mcp_test(app: State<App>, id: String) -> Result<serde_json::Value, String> {
+    let folder = app.engine()?.folder();
+    let folder = std::path::Path::new(&folder);
+    let server = jarvis_core::mcp_client::find(folder, &id).ok_or_else(|| format!("There is no MCP server called {id}."))?;
+    jarvis_core::mcp_client::discover(&server, folder)
+}
+
+/// Answers a command-line request before any window is made. Returns true when the request was one of ours.
+fn command_line(args: &[String]) -> bool {
+    let Some(cmd) = args.first().map(String::as_str) else { return false };
+    match cmd {
+        "providers" => {
+            for p in jarvis_core::providers::probe_all() {
+                let state = if p.installed { "installed" } else { "missing" };
+                let login = match p.signed_in { Some(true) => "signed in", Some(false) => "not signed in", None => "sign-in unknown" };
+                println!("{} ({}) - {}, {}, {}", p.label, p.id, state, login, p.protocol);
+                if let Some(path) = &p.executable_path { println!("  {path}"); }
+                for m in p.models.iter().take(4) { println!("  model: {} ({})", m.name, m.id); }
+            }
+            true
+        }
+        "uia-dump" => {
+            match desktop::active() {
+                Some(w) => {
+                    println!("window: {} \"{}\" ({})", screen::program_name(&w), w.title, w.handle);
+                    for c in screen::controls(&w).unwrap_or_default() {
+                        println!("  {} | {}", c.kind, c.name);
+                    }
+                }
+                None => println!("No window is in front."),
+            }
+            true
+        }
+        "net-check" => {
+            for (name, addr) in [("Google", "142.250.72.14:443"), ("Cloudflare", "1.1.1.1:443")] {
+                match std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_secs(3)) {
+                    Ok(_) => println!("{name}: reachable"),
+                    Err(e) => println!("{name}: {e}"),
+                }
+            }
+            true
+        }
+        "mcp" => {
+            // Read-only tools over standard input and output, for another program on this computer. Off unless asked for.
+            let folder = std::env::var_os("JARVIS_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| {
+                let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+                base.join("com.sodiol.jarvis")
+            });
+            match Engine::open(&folder, Box::new(|_| {})) {
+                Ok(engine) => jarvis_core::mcp::serve(&engine),
+                Err(e) => eprintln!("JARVIS MCP server could not start: {e}"),
+            }
+            true
+        }
+        "mcp-list" => {
+            let folder = std::env::var_os("JARVIS_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| {
+                let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+                base.join("com.sodiol.jarvis")
+            });
+            for s in jarvis_core::mcp_client::public_list(&folder) {
+                println!("{} ({}) - {}{}", s["name"], s["id"], if s["enabled"] == true { "enabled" } else { "disabled" }, if s["has_token"] == true { ", token saved" } else { "" });
+            }
+            true
+        }
+        "help" | "--help" => {
+            println!("JARVIS commands: providers, uia-dump, net-check, mcp, mcp-list, help");
+            true
+        }
+        _ => false,
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if command_line(&args) {
+        return;
+    }
     let mut app = tauri::Builder::default();
     // A second launch brings the first window forward instead of opening the same database twice. A test with a folder of its own may run beside it.
     if std::env::var_os("JARVIS_BESIDE").is_none() {
@@ -548,11 +746,15 @@ fn main() {
                     }
                     if let Some(place) = what.strip_prefix("at:") {
                         let at: Vec<i32> = place.splitn(3, ',').take(2).filter_map(|n| n.parse().ok()).collect();
+                        let label = place.splitn(3, ',').nth(2).unwrap_or("");
                         if let (Some(app), &[x, y]) = (handle.try_state::<App>(), at.as_slice()) {
                             *app.errand.lock().unwrap_or_else(|e| e.into_inner()) = Some(((x, y), Instant::now() + Duration::from_millis(2600)));
                             panels::follow(&handle);
+                            let _ = handle.emit("cursor", json!({ "x": x, "y": y, "label": label, "hide": false }));
+                        } else {
+                            let _ = handle.emit("cursor", json!({ "hide": true }));
                         }
-                        let _ = handle.emit("at", place.splitn(3, ',').nth(2).unwrap_or(""));
+                        let _ = handle.emit("at", label);
                         return;
                     }
                     // A panel in front is meant before the answer above the companion.
@@ -569,7 +771,12 @@ fn main() {
                     let _ = handle.emit("recording", state);
                 }
             }));
-            let shortcut_problem = listen_for_keys(app.handle(), &engine.as_ref().map(|e| e.config()).unwrap_or_default());
+            // In an isolated test run, the owner's own JARVIS keeps the global shortcuts; the test uses its own.
+            let shortcut_problem = if std::env::var_os("JARVIS_TEST_MODE").is_some() {
+                None
+            } else {
+                listen_for_keys(app.handle(), &engine.as_ref().map(|e| e.config()).unwrap_or_default())
+            };
             app.manage(panels::Panels::default());
             app.manage(App { engine, shortcut_problem, companion: Mutex::default(), following: AtomicBool::new(false), held: AtomicBool::new(false), errand: Mutex::default() });
             WebviewWindowBuilder::new(app, "companion", WebviewUrl::App("index.html?companion".into()))
@@ -585,6 +792,39 @@ fn main() {
                 .focused(false)
                 .visible(false)
                 .build()?;
+            // The floating agent pointer: shows where an action is aimed, on top of every program, click-through.
+            WebviewWindowBuilder::new(app, "cursor", WebviewUrl::App("index.html?cursor".into()))
+                .title("JARVIS pointer")
+                .inner_size(280.0, 96.0)
+                .transparent(true)
+                .decorations(false)
+                .shadow(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focusable(false)
+                .focused(false)
+                .visible(false)
+                .build()?;
+            if let Some(pointer) = app.get_webview_window("cursor") {
+                let _ = pointer.set_ignore_cursor_events(true);
+            }
+            // Watches for a newly installed Codex or Claude program, and tells the Settings window at once.
+            let watch = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut last = String::new();
+                loop {
+                    let list = jarvis_core::providers::probe_all();
+                    let signature: String = list.iter().map(|p| format!("{}:{}:{:?}", p.id, p.installed, p.signed_in)).collect::<Vec<_>>().join("|");
+                    if last.is_empty() {
+                        last = signature;
+                    } else if signature != last {
+                        last = signature;
+                        let _ = watch.emit("providers", ());
+                    }
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+            });
 
             let ask = MenuItem::with_id(app, "ask", "Ask JARVIS", true, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "Open the command center", true, None::<&str>)?;
@@ -647,9 +887,10 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            boot, submit, stop_now, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, live_text,
+            boot, providers, set_provider_key, submit, stop_now, decide, cancel, set_paused, change_config, add_project_folder, set_google_key, live_start, live_sound, listen_for_name, is_called, hear_called, live_text,
             live_stop, companion_size, companion_show, open_dashboard, open_link, warm, hear, memories, tasks, todos, google_use, snapshot, add_knowledge_folder, knowledge, read_knowledge, open_document, voice_sample, read_aloud,
-            companion_hold, panels::open_panel, panels::panel_info, panels::panel_fit, panels::panel_act, panels::panel_front, panels::panel_mirror, panels::panel_touch, panels::panel_picture, panels::panels, panels::panel_move, panels::panel_close, panels::hands_open, panels::hands_close, panels::hand_mouse
+            companion_hold, panels::open_panel, panels::panel_info, panels::panel_fit, panels::panel_act, panels::panel_front, panels::panel_mirror, panels::panel_touch, panels::panel_picture, panels::panels, panels::panel_move, panels::panel_close, panels::hands_open, panels::hands_close, panels::hand_mouse,
+            mcp_servers, mcp_presets, mcp_add, mcp_remove, mcp_update, mcp_set_token, mcp_test, test_provider, provider_health, provider_models
         ])
         .build(tauri::generate_context!())
         .expect("JARVIS could not start its window")
@@ -660,4 +901,106 @@ fn main() {
                 }
             }
         });
+}
+
+/// Tests one provider with one minimal request. Returns the result without exposing any key.
+#[derive(serde::Serialize)]
+struct ProviderTestResult {
+    id: String,
+    ok: bool,
+    latency_ms: u64,
+    model: String,
+    error: Option<String>,
+}
+
+#[tauri::command(async)]
+fn test_provider(app: State<App>, id: String) -> Result<ProviderTestResult, String> {
+    let engine = app.engine()?;
+    let config = engine.config();
+    let folder_owned = engine.folder();
+    let folder = std::path::Path::new(&folder_owned);
+    let kind = jarvis_core::providers::ProviderKind::from_id(&id)
+        .ok_or_else(|| "Unknown provider.".to_string())?;
+    if config.disabled_providers.contains(&id) {
+        return Ok(ProviderTestResult { id, ok: false, latency_ms: 0, model: String::new(), error: Some("Provider is disabled in Settings.".into()) });
+    }
+    if config.free_only && !kind.is_free() {
+        return Ok(ProviderTestResult { id, ok: false, latency_ms: 0, model: String::new(), error: Some("This provider is paid, and Free Only mode is on. Choose a free provider or turn Free Only off in Settings.".into()) });
+    }
+    if jarvis_core::providers::in_cooldown(folder, &id) {
+        let left = jarvis_core::providers::cooldown_remaining(folder, &id).unwrap_or(0);
+        return Ok(ProviderTestResult { id, ok: false, latency_ms: 0, model: String::new(), error: Some(format!("Provider is cooling down after a rate limit ({left}s left). Try again later.")) });
+    }
+    let started = Instant::now();
+    if kind.is_byok() {
+        let key = match jarvis_core::secrets::read(&jarvis_core::provider_think::key_name(&id, folder)) {
+            Some(k) => k,
+            None => return Ok(ProviderTestResult { id, ok: false, latency_ms: started.elapsed().as_millis() as u64, model: String::new(), error: Some("No API key stored. Paste your key in Settings and save it.".into()) }),
+        };
+        let model = test_model(kind, &config, &id);
+        if model.is_empty() {
+            return Ok(ProviderTestResult { id, ok: false, latency_ms: started.elapsed().as_millis() as u64, model, error: Some("No model is available for this provider. Turn Free Only off or choose another model.".into()) });
+        }
+        if config.free_only && !kind.model_is_free(&model) {
+            return Ok(ProviderTestResult { id, ok: false, latency_ms: started.elapsed().as_millis() as u64, error: Some(format!("Model \"{model}\" is not free, and Free Only mode is on. Choose a free model or turn Free Only off.")), model });
+        }
+        let http = jarvis_core::providers::HttpProvider {
+            kind,
+            model: model.clone(),
+            key,
+            effort: "medium".into(),
+            base_url: provider_base_url(&id),
+        };
+        match http.complete_with_timeout("Reply with OK only.", "OK", std::time::Duration::from_secs(20)) {
+            Ok(_) => {
+                jarvis_core::providers::record_success(folder, &id, started.elapsed().as_millis() as u64);
+                Ok(ProviderTestResult { id, ok: true, latency_ms: started.elapsed().as_millis() as u64, model, error: None })
+            }
+            Err(e) => {
+                let why = jarvis_core::providers::explain_failure(kind, &model, &e);
+                let retry = if e.status == Some(429) { Some(e.retry_after_secs.unwrap_or(60)) } else { None };
+                jarvis_core::providers::record_failure(folder, &id, &why, retry);
+                Ok(ProviderTestResult { id, ok: false, latency_ms: started.elapsed().as_millis() as u64, model, error: Some(why) })
+            }
+        }
+    } else {
+        let installed = jarvis_core::providers::resolve_executable(kind.command()).is_some();
+        Ok(ProviderTestResult {
+            id,
+            ok: installed,
+            latency_ms: started.elapsed().as_millis() as u64,
+            model: String::new(),
+            error: if installed { None } else { Some("Not installed.".into()) },
+        })
+    }
+}
+
+/// Reads the stored health for every provider in this data folder.
+#[tauri::command(async)]
+fn provider_health(app: State<App>) -> Result<Vec<jarvis_core::providers::ProviderHealth>, String> {
+    let folder = app.engine()?.folder();
+    let folder = std::path::Path::new(&folder);
+    Ok(jarvis_core::providers::all_health(folder))
+}
+
+/// Discovers the models a provider offers, using the owner's stored key. Returns the list, or an error.
+#[tauri::command(async)]
+fn provider_models(app: State<App>, id: String) -> Result<Vec<jarvis_core::providers::ModelInfo>, String> {
+    let engine = app.engine()?;
+    let config = engine.config();
+    let kind = jarvis_core::providers::ProviderKind::from_id(&id).ok_or_else(|| "Unknown provider.".to_string())?;
+    if !kind.is_byok() {
+        return Ok(jarvis_core::providers::fallback_models(kind));
+    }
+    let key = engine.provider_key(&id).ok_or_else(|| "No API key stored. Paste your key in Settings and save it.".to_string())?;
+    let model = if config.provider == id && !config.provider_model.trim().is_empty() { config.provider_model.clone() } else { String::new() };
+    let http = jarvis_core::providers::HttpProvider { kind, model, key, effort: "medium".into(), base_url: provider_base_url(&id) };
+    let mut list = http.discover_models().unwrap_or_else(|_| jarvis_core::providers::fallback_models(kind));
+    if config.free_only {
+        list.retain(|m| kind.model_is_free(&m.id));
+    }
+    if list.is_empty() {
+        return Err(format!("{} has no models allowed by Free Only. Turn Free Only off to see all models.", kind.display_name()));
+    }
+    Ok(list)
 }

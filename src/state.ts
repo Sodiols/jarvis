@@ -91,6 +91,56 @@ export function doing(t: Task): string {
   return t.progress ?? (typeof now === "string" && now ? now : t.request);
 }
 
+/** The states the dynamic notch can show, mapped from JARVIS's real task and voice state. */
+export type NotchPhase =
+  | "idle" | "listening" | "understanding" | "thinking" | "speaking" | "executing"
+  | "waiting" | "approval" | "interrupted" | "completed" | "error";
+
+export const PHASE_LABEL: Record<NotchPhase, string> = {
+  idle: "Idle", listening: "Listening", understanding: "Understanding", thinking: "Thinking", speaking: "Speaking",
+  executing: "Executing", waiting: "Waiting", approval: "Approval required", interrupted: "Interrupted", completed: "Completed", error: "Error",
+};
+
+/** Derives the notch phase only from real state, so it never shows work that is not happening. */
+export function notchPhase(args: {
+  state: CoreState; paused: boolean; speaking: boolean; asking: boolean; waiting: number;
+  mic: string; hasAnswer: boolean; recording: boolean; hasProblem: boolean;
+}): NotchPhase {
+  if (args.paused) return "idle";
+  if (args.asking) return "waiting";
+  if (args.waiting > 0) return "approval";
+  switch (args.state) {
+    case "LISTENING":
+    case "CONNECTING":
+      return args.speaking ? "speaking" : "listening";
+    case "UNDERSTANDING":
+      return "understanding";
+    case "THINKING":
+    case "SEARCHING":
+    case "READING_SCREEN":
+      return "thinking";
+    case "SPEAKING":
+      return "speaking";
+    case "EXECUTING":
+    case "VERIFYING":
+      return "executing";
+    case "AWAITING_AUTHORIZATION":
+      return "approval";
+    case "INTERRUPTED":
+      return "interrupted";
+    case "COMPLETED":
+      return args.hasAnswer ? "completed" : "idle";
+    case "ERROR":
+    case "UNSURE":
+      return "error";
+    default:
+      if (args.hasProblem) return "error";
+      if (args.mic === "listening" || args.mic === "live" || args.mic === "connecting") return args.speaking ? "speaking" : "listening";
+      if (args.recording) return "executing";
+      return "idle";
+  }
+}
+
 /** Merges an event into the list. Late events never overwrite newer state. */
 export function mergeTask(tasks: Task[], task: Task): Task[] {
   const old = tasks.find((t) => t.id === task.id);

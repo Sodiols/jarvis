@@ -585,6 +585,45 @@ pub static TOOLS: &[Tool] = &[
         rollback: "Click somewhere else",
     },
     Tool {
+        name: "wait_for",
+        description: "Wait until something appears on screen: a control, a message, a page or a dialog",
+        example: "wait until the export dialog appears",
+        input: "what: the words or the kind of control to wait for, and optionally a timeout in seconds",
+        output: "Whether it appeared, and where",
+        risk: Risk::ReadOnly,
+        side_effects: "None: only looks at the screen",
+        timeout_seconds: 65,
+        cancellation: "Immediate",
+        verification: "Seen in the window's own controls or text",
+        rollback: "Not needed",
+    },
+    Tool {
+        name: "wait_gone",
+        description: "Wait until something on screen goes away: a loading message, a dialog or a panel",
+        example: "wait until the loading message is gone",
+        input: "what: the words or kind of thing to wait to disappear, and optionally a timeout in seconds",
+        output: "Whether it went away, and what is there instead",
+        risk: Risk::ReadOnly,
+        side_effects: "None: only looks at the screen",
+        timeout_seconds: 65,
+        cancellation: "Immediate",
+        verification: "Checked against the window's controls and text after the wait",
+        rollback: "Not needed",
+    },
+    Tool {
+        name: "watch_id",
+        description: "Watch one named control until it is present and settled, and return its stable identity and position",
+        example: "watch for the Export button",
+        input: "what: the words on the control, and optionally a timeout in seconds",
+        output: "Its identity, kind and place in the window",
+        risk: Risk::ReadOnly,
+        side_effects: "None: only looks at the screen",
+        timeout_seconds: 65,
+        cancellation: "Immediate",
+        verification: "Read from Windows UI Automation, not from pixels",
+        rollback: "Not needed",
+    },
+    Tool {
         name: "answer.show",
         description: "Show a written explanation on the desktop",
         example: "used while talking",
@@ -753,6 +792,123 @@ pub static TOOLS: &[Tool] = &[
         verification: "Confirms nothing is still running",
         rollback: "Not needed",
     },
+    Tool {
+        name: "browser.tabs",
+        description: "List the open tabs in JARVIS's own Chrome or Edge with their stable tab id, title and address",
+        example: "show browser tabs",
+        input: "nothing",
+        output: "Each tab's id, title and address",
+        risk: Risk::ReadOnly,
+        side_effects: "Uses JARVIS's own browser profile, never the owner's profile or sign-ins",
+        timeout_seconds: 30,
+        cancellation: "Immediate",
+        verification: "Read from the browser's own target list",
+        rollback: "Not needed",
+    },
+    Tool {
+        name: "browser.open",
+        description: "Open an address in JARVIS's browser, reusing an open tab of the same page",
+        example: "open youtube.com in jarvis browser",
+        input: "url: the address; optionally tab: a tab id to reuse",
+        output: "The tab id, title, address and whether it was reused",
+        risk: Risk::LowRisk,
+        side_effects: "Loads the page in JARVIS's own browser profile",
+        timeout_seconds: 45,
+        cancellation: "Before navigating only",
+        verification: "Reads the tab's title and address back from the live page",
+        rollback: "Close the tab",
+    },
+    Tool {
+        name: "browser.read",
+        description: "Read a browser tab's title, address, visible text and named clickable elements",
+        example: "read the browser page",
+        input: "optionally tab: a tab id, address or words from its title",
+        output: "Title, address, text and elements with roles and names",
+        risk: Risk::ReadOnly,
+        side_effects: "None: only reads the page",
+        timeout_seconds: 30,
+        cancellation: "Immediate",
+        verification: "Reads the live page again and checks title and address",
+        rollback: "Not needed",
+    },
+    Tool {
+        name: "browser.click",
+        description: "Click a button, link or other element on a page by its role, name or text",
+        example: "click the second result on the page",
+        input: "text: its name or text; optionally role and index (1-based) and tab",
+        output: "What was clicked, the page before and after, and any dialog message",
+        risk: Risk::LowRisk,
+        side_effects: "Acts on the page as a click would. May sign in, submit or buy on a site; asks first in careful modes",
+        timeout_seconds: 40,
+        cancellation: "Before clicking only",
+        verification: "Reads the live page again; reports a change only when title, address or text changed",
+        rollback: "Go back or close the tab",
+    },
+    Tool {
+        name: "browser.type",
+        description: "Type text into a named field on a page",
+        example: "type blender tutorial into the search box on the page",
+        input: "text, optionally into: the field's name, and tab",
+        output: "The field and the value read back from the page",
+        risk: Risk::LowRisk,
+        side_effects: "Replaces the field's contents on the page. Never types into a field named like a password",
+        timeout_seconds: 40,
+        cancellation: "Before typing only",
+        verification: "Reads the field back from the live page",
+        rollback: "Clear the field",
+    },
+    Tool {
+        name: "browser.scroll",
+        description: "Scroll a page up, down, to the top or to the bottom",
+        example: "scroll down the page",
+        input: "how: down, up, top or bottom; optionally amount and tab",
+        output: "The scroll position before and after",
+        risk: Risk::ReadOnly,
+        side_effects: "Only moves the page's scroll position",
+        timeout_seconds: 20,
+        cancellation: "Immediate",
+        verification: "Reads the scroll position back from the live page",
+        rollback: "Scroll back",
+    },
+    Tool {
+        name: "browser.screenshot",
+        description: "Take a screenshot of a browser page and save it in JARVIS's screenshots folder",
+        example: "screenshot the browser page",
+        input: "optionally tab",
+        output: "The saved picture's path, size and page title",
+        risk: Risk::ReadOnly,
+        side_effects: "Saves a PNG picture of the page in JARVIS's own folder",
+        timeout_seconds: 30,
+        cancellation: "Before saving only",
+        verification: "Checks the PNG file exists and is a real picture",
+        rollback: "Delete the picture",
+    },
+    Tool {
+        name: "mcp.servers",
+        description: "List the external MCP servers the owner added, with whether they are enabled and have a stored token",
+        example: "show mcp servers",
+        input: "nothing",
+        output: "Each server's settings; never a token",
+        risk: Risk::ReadOnly,
+        side_effects: "Reads mcp.json only",
+        timeout_seconds: 10,
+        cancellation: "Immediate",
+        verification: "Read back from the MCP settings file",
+        rollback: "Not needed",
+    },
+    Tool {
+        name: "mcp.call",
+        description: "Call a tool on the owner's external MCP server. Always asks the owner first; blocked tools are refused",
+        example: "call the echo tool on the demo MCP server",
+        input: "server: its id or name; tool: the tool name; arguments: a JSON object",
+        output: "The server's result, shown as it came back",
+        risk: Risk::LowRisk,
+        side_effects: "Whatever the external server's tool does. Runs outside JARVIS's own tools",
+        timeout_seconds: 120,
+        cancellation: "By closing the connection; the server may still finish",
+        verification: "The server's reply is reported as unverified external output",
+        rollback: "Depends on the external server",
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Tool> {
@@ -762,6 +918,10 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 /// True when the owner must say yes first. What deletes always asks, in every mode. Closing a window doesn't: its program
 /// asks about unsaved work by itself.
 pub fn needs_approval(mode: Autonomy, tool: &Tool) -> bool {
+    // Anything outside JARVIS chosen from an MCP server always asks first.
+    if tool.name == "mcp.call" {
+        return true;
+    }
     match tool.risk {
         // These find out what they are about to press first, and then ask by themselves. See `must_ask`.
         _ if tool.name.starts_with("input.") => false,
@@ -1103,7 +1263,134 @@ fn run(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             let heavy: Vec<_> = cx.monitor.heaviest(4).into_iter().map(|(name, bytes)| format!("{name} {:.1} GB", bytes as f64 / GB)).collect();
             Ok(Output::new(format!("{}. Using the most memory: {}.", parts.join(", "), heavy.join(", ")), json!(s)))
         }
-        "chat" => chat(cx),
+        "chat" => chat(args, cx),
+        "browser.tabs" => {
+            let session = browser_session(cx, false)?;
+            let tabs = session.tabs().map_err(browser_fail)?;
+            let text = if tabs.is_empty() {
+                format!("{} has no tabs open.", session.name())
+            } else {
+                let list: Vec<String> = tabs.iter().map(|t| format!("{} ({})", t["title"].as_str().unwrap_or("Untitled"), t["url"].as_str().unwrap_or(""))).collect();
+                format!("{} has {} tab{}: {}.", session.name(), tabs.len(), if tabs.len() == 1 { "" } else { "s" }, list.join("; "))
+            };
+            Ok(Output::new(text, json!({ "browser": session.name(), "tabs": tabs })))
+        }
+        "browser.open" => {
+            let asked = text(args, "url")?;
+            let address = if asked.starts_with("http://") || asked.starts_with("https://") {
+                asked.to_string()
+            } else {
+                web::site(asked).ok_or_else(|| Fail::Error(format!("I don't know an address called {asked}."), "Say a full address such as https://react.dev.".into()))?
+            };
+            let session = browser_session(cx, false)?;
+            let opened = session.go(&address).map_err(browser_fail)?;
+            let title = opened["title"].as_str().unwrap_or("the page");
+            Ok(Output::new(format!("{} is showing \"{}\" in tab {}.", session.name(), title, opened["id"].as_str().unwrap_or("?")), json!({ "browser": session.name(), "id": opened["id"], "title": opened["title"], "url": opened["url"], "reused": opened["reused"] })))
+        }
+        "browser.read" => {
+            let (session, id, mut page) = browser_tab(cx, args.get("tab").and_then(Value::as_str))?;
+            let _ = page.enable_dialogs();
+            let _ = page.wait_loaded(Duration::from_secs(5));
+            let snap = page.snapshot().map_err(browser_fail)?;
+            let body = snap["text"].as_str().unwrap_or("").trim();
+            let excerpt: String = body.chars().take(500).collect();
+            let count = snap["elements"].as_array().map_or(0, Vec::len);
+            Ok(Output::new(format!("The page \"{}\" at {} says: {}{} It has {count} named elements.", snap["title"].as_str().unwrap_or(""), snap["url"].as_str().unwrap_or(""), if excerpt.is_empty() { "(no text)" } else { &excerpt }, if body.chars().count() > 500 { "..." } else { "" }), json!({ "browser": session.name(), "id": id, "title": snap["title"], "url": snap["url"], "text": snap["text"], "elements": snap["elements"] })))
+        }
+        "browser.click" => {
+            let (session, id, mut page) = browser_tab(cx, args.get("tab").and_then(Value::as_str))?;
+            let _ = page.enable_dialogs();
+            let before = page.snapshot().map_err(browser_fail)?;
+            let role = args.get("role").and_then(Value::as_str).filter(|r| !r.trim().is_empty());
+            let index = args.get("index").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let at = page.locate(role, text(args, "text")?, index).map_err(browser_fail)?;
+            cx.token.touch()?;
+            page.click_at(at["x"].as_f64().unwrap_or(0.0), at["y"].as_f64().unwrap_or(0.0)).map_err(browser_fail)?;
+            sleep(Duration::from_millis(600));
+            let _ = page.wait_loaded(Duration::from_secs(6));
+            let after = page.snapshot().map_err(browser_fail)?;
+            let changed = before["url"] != after["url"] || before["title"] != after["title"] || before["text"] != after["text"];
+            let dialogs = page.dialogs.clone();
+            let said = match dialogs.last() {
+                Some(d) => format!(" I clicked \"{}\". The page asked: \"{}\".", at["name"].as_str().unwrap_or(""), d),
+                None => format!("I clicked \"{}\" on the page.", at["name"].as_str().unwrap_or("")),
+            };
+            Ok(Output::new(said, json!({ "browser": session.name(), "id": id, "clicked": at["name"], "role": at["role"], "matches": at["matches"], "changed": changed, "dialogs": dialogs, "before": { "title": before["title"], "url": before["url"] }, "after": { "title": after["title"], "url": after["url"], "text": after["text"], "elements": after["elements"] } })))
+        }
+        "browser.type" => {
+            let (session, id, mut page) = browser_tab(cx, args.get("tab").and_then(Value::as_str))?;
+            let into = args.get("into").and_then(Value::as_str).unwrap_or("").trim();
+            if into.to_lowercase().contains("password") {
+                return Err(Fail::Error("I don't type into password fields.".into(), "Type it yourself.".into()));
+            }
+            let at = page.locate(Some("textbox"), into, 1).map_err(browser_fail)?;
+            let wanted = text(args, "text")?;
+            cx.token.touch()?;
+            let value = page.fill_at(at["x"].as_f64().unwrap_or(0.0), at["y"].as_f64().unwrap_or(0.0), wanted).map_err(browser_fail)?;
+            Ok(Output::new(format!("I typed into \"{}\" on the page: {}", at["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(into), if value.is_empty() { "the field stayed empty".to_string() } else { format!("\"{value}\"") }), json!({ "browser": session.name(), "id": id, "field": at["name"], "typed": wanted, "value": value })))
+        }
+        "browser.scroll" => {
+            let (session, id, mut page) = browser_tab(cx, args.get("tab").and_then(Value::as_str))?;
+            let how = text(args, "how")?.to_lowercase();
+            let amount = args.get("amount").and_then(Value::as_i64).unwrap_or(600).clamp(1, 20_000);
+            let moved = page.scroll(&how, amount).map_err(browser_fail)?;
+            let state = if moved["moved"].as_i64().unwrap_or(0) == 0 { "The page did not move; it may already be at the edge." } else { "Scrolled." };
+            Ok(Output::new(format!("{state} The page is at {:.0} of {} pixels.", moved["after"].as_f64().unwrap_or(0.0), page.snapshot().map(|s| s["height"].as_i64().unwrap_or(0)).unwrap_or(0)), json!({ "browser": session.name(), "id": id, "how": how, "before": moved["before"], "after": moved["after"], "moved": moved["moved"] })))
+        }
+        "browser.screenshot" => {
+            let (session, id, mut page) = browser_tab(cx, args.get("tab").and_then(Value::as_str))?;
+            let path = cx.folder.join("screenshots").join(format!("browser-{}.png", now_ms()));
+            let saved = page.screenshot(&path).map_err(browser_fail)?;
+            let title = saved["title"].as_str().unwrap_or("the page");
+            Ok(Output::new(format!("I saved a screenshot of \"{title}\" to {}.", path.display()), json!({ "browser": session.name(), "id": id, "path": saved["path"], "bytes": saved["bytes"], "title": saved["title"] })))
+        }
+        "mcp.servers" => {
+            let servers = crate::mcp_client::public_list(cx.folder);
+            let text = if servers.is_empty() {
+                "You haven't added any MCP servers yet.".to_string()
+            } else {
+                let list: Vec<String> = servers.iter().map(|s| {
+                    format!("{} ({}, {}{})", s["name"].as_str().unwrap_or(""), s["id"].as_str().unwrap_or(""), if s["enabled"] == true { "enabled" } else { "disabled" }, if s["has_token"] == true { ", token saved" } else { "" })
+                }).collect();
+                format!("{} MCP servers: {}.", servers.len(), list.join("; "))
+            };
+            Ok(Output::new(text, json!({ "servers": servers })))
+        }
+        "mcp.call" => {
+            let about = text(args, "server")?;
+            let server = crate::mcp_client::find(cx.folder, about).ok_or_else(|| Fail::Error(format!("There is no MCP server called \"{about}\"."), "Add it in Settings, MCP.".into()))?;
+            if !server.enabled {
+                return Err(Fail::Error(format!("The MCP server \"{}\" is disabled.", server.name), "Enable it in Settings, MCP.".into()));
+            }
+            let tool = text(args, "tool")?;
+            let blocked = |s: &crate::mcp_client::Server| s.permissions.get(tool).or_else(|| s.permissions.get("*")).is_some_and(|p| p == "block" || p == "deny");
+            if blocked(&server) {
+                return Err(Fail::Error(format!("The tool \"{tool}\" is blocked on {}. ", server.name), "Allow it in Settings, MCP.".into()));
+            }
+            let arguments = match &args["arguments"] {
+                Value::Null => json!({}),
+                Value::Object(_) => args["arguments"].clone(),
+                Value::String(text) if text.trim().is_empty() => json!({}),
+                Value::String(text) => serde_json::from_str(text).map_err(|_| Fail::Error("The tool arguments are not valid JSON.".into(), "Give them as a JSON object, such as {\"query\":\"hello\"}.".into()))?,
+                _ => return Err(Fail::Error("The tool arguments must be a JSON object.".into(), "Give them as a JSON object.".into())),
+            };
+            if !arguments.is_object() {
+                return Err(Fail::Error("The tool arguments must be a JSON object.".into(), "Give them as a JSON object.".into()));
+            }
+            if looks_secret(&arguments.to_string()) {
+                return Err(Fail::Error("Those arguments look like they hold a password or key, so I did not send them.".into(), "Keep tokens in the server's token setting instead.".into()));
+            }
+            cx.token.touch()?;
+            let timeout = Duration::from_secs(server.timeout_seconds.clamp(1, 600).min(cx.config.job_minutes.max(1) as u64 * 60));
+            (cx.progress)(format!("calling {tool} on {}", server.name));
+            let result = crate::mcp_client::call_tool(&server, cx.folder, tool, arguments, timeout).map_err(|e| Fail::Error(format!("{} from the MCP server {}: {e}", tool, server.name), "Check the server in Settings, MCP, then try again.".into()))?;
+            let full = crate::mcp_client::result_text(&result);
+            if crate::mcp_client::result_failed(&result) {
+                return Err(Fail::Error(format!("{tool} on {} reported a failure: {}", server.name, full.chars().take(500).collect::<String>()), "Read the message above.".into()));
+            }
+            let shown: String = full.chars().take(4000).collect();
+            Ok(Output::new(format!("{tool} on {} replied: {}", server.name, shown), json!({ "server": server.id, "tool": tool, "result": result, "text": full })))
+        }
         "about.creator" => Ok(about_creator(args["of"].as_str().unwrap_or("me"))),
         "app.open" => {
             let app = app(text(args, "app")?, cx)?;
@@ -1159,10 +1446,25 @@ fn run(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             let url = if site == "browser" { "https://www.google.com/".to_string() } else {
                 web::site(site).ok_or_else(|| Fail::Error(format!("I don't know a website called {site}."), "Say its address, such as react.dev, or ask me to search for it.".into()))?
             };
-            cx.browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
             let host = url.split('/').nth(2).unwrap_or("").trim_start_matches("www.").to_string();
+            // An open tab of a browser is brought forward instead of opening a second copy of the same site.
+            let stand_in = cx.desk.pages.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            if !stand_in && site != "browser" {
+                let windows = desktop::windows();
+                let browsers: Vec<_> = windows.iter().filter(|w| {
+                    let program = w.program.to_lowercase();
+                    ["chrome", "msedge", "brave", "firefox", "opera", "vivaldi"].iter().any(|b| program.contains(b))
+                }).collect();
+                let titles: Vec<String> = browsers.iter().map(|w| w.title.clone()).collect();
+                if let Some(found) = web::tab_for(&titles, site) {
+                    cx.token.touch()?;
+                    desktop::focus(browsers[found]);
+                    return Ok(Output::new(format!("{host} was already open, so I brought that tab up."), json!({ "url": url, "words": host.split('.').next().unwrap_or(""), "reused": true, "tried": format!("I brought up the open {host} tab") })));
+                }
+            }
+            cx.browse(&url).map_err(|e| Fail::Error(e, "Open your browser and try again.".into()))?;
             let text = if site == "browser" { "Your browser is open.".to_string() } else { format!("{host} is open.") };
-            Ok(Output::new(text, json!({ "url": url, "words": host.split('.').next().unwrap_or(""), "tried": format!("I asked your browser to open {host}") })))
+            Ok(Output::new(text, json!({ "url": url, "words": host.split('.').next().unwrap_or(""), "reused": false, "tried": format!("I asked your browser to open {host}") })))
         }
         "web.research" => {
             let question = text(args, "question")?;
@@ -1186,10 +1488,22 @@ fn run(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         }
         "path.open" => {
             let place = text(args, "place")?;
-            let path = folder(place, cx)?;
+            let path = if place.eq_ignore_ascii_case("same as yesterday") {
+                // Yesterday or earlier: tasks created before today began, in the owner's timezone.
+                let now = cx.config.now();
+                let since_midnight = i64::from(now.hour()) * 3600 + i64::from(now.minute()) * 60 + i64::from(now.second());
+                let before = now.timestamp().as_millisecond() - since_midnight * 1000;
+                let tasks = cx.store.tasks(500)?;
+                let folder = crate::memory::latest_folder(&tasks, before)
+                    .ok_or_else(|| Fail::Error("I don't see a folder you used before today.".into(), "Open a folder or tell me which one.".into()))?;
+                std::path::PathBuf::from(folder)
+            } else {
+                folder(place, cx)?
+            };
             cx.token.touch()?;
             desktop::show_path(&path).map_err(|e| Fail::Error(e, "Open it in File Explorer.".into()))?;
-            Ok(Output::new(format!("Your {} folder is open.", place.to_lowercase()), json!({ "path": path })))
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| place.to_string());
+            Ok(Output::new(format!("Your {} folder is open.", name), json!({ "path": path })))
         }
         "path.latest" => newest(args, cx),
         "project.open" => {
@@ -1290,6 +1604,9 @@ fn run(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
         }
         "input.mouse" => sight::mouse(args, cx),
         "input.select" => sight::select(args, cx),
+        "wait_for" => semantic_wait(args, cx, false, false),
+        "wait_gone" => semantic_wait(args, cx, true, false),
+        "watch_id" => semantic_wait(args, cx, false, true),
         "answer.show" => Ok(Output::new(text(args, "text")?, json!({ "by": "google" }))),
         "panel" => {
             let act = text(args, "do")?;
@@ -1381,16 +1698,37 @@ fn run(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             if !cx.config.memory_enabled {
                 return Err(Fail::Error("Memory is turned off.".into(), "Turn it on in Settings.".into()));
             }
-            let content = text(args, "content")?;
-            if looks_secret(content) {
+            let raw = text(args, "content")?;
+            let content = crate::memory::clean_content(raw);
+            if content.is_empty() {
+                return Err(Fail::Error("I don't know what to remember.".into(), "Say what to keep, or what should stay the same.".into()));
+            }
+            if crate::memory::unsafe_to_store(&content) {
                 return Err(Fail::Error(
                     "That looks like a password or key, so I did not store it.".into(),
                     "Keep secrets in a password manager.".into(),
                 ));
             }
-            let (m, new) = cx.store.remember(content)?;
+            let category = crate::memory::category_of(&content);
+            let now = cx.config.now().timestamp().as_millisecond();
+            let expires = crate::memory::expires_at(&content, now);
+            // Application and project notes are linked to where the owner is working, when that is clear.
+            let app = (category == crate::memory::APP).then(|| crate::desktop::active().map(|w| crate::screen::program_name(&w))).flatten();
+            let project = if category == crate::memory::PROJECT {
+                crate::projects::find(&cx.config.project_folders).into_iter().find(|p| content.to_lowercase().contains(&p.name.to_lowercase())).map(|p| p.name)
+            } else {
+                None
+            };
+            let (m, new) = cx.store.remember_as(&content, category, project.as_deref(), app.as_deref(), expires)?;
+            let kind = match category {
+                crate::memory::PREFERENCE => "preference",
+                crate::memory::TEMPORARY => "temporary instruction",
+                crate::memory::PROJECT => "project note",
+                crate::memory::APP => "app note",
+                _ => "memory",
+            };
             let text = if new {
-                format!("I'll remember this: {}. It's memory {}.", m.content.trim_end_matches('.'), m.id)
+                format!("I'll remember this {kind}: {}. It's memory {}.", m.content.trim_end_matches('.'), m.id)
             } else {
                 format!("I already knew that. It's memory {}.", m.id)
             };
@@ -1407,11 +1745,36 @@ fn run(tool: &str, args: &Value, cx: &Context) -> Result<Output, Fail> {
             Ok(Output::new(text, json!({ "count": found.len() })))
         }
         "memory.forget" => {
-            let id = args["id"].as_i64().unwrap_or(-1);
-            if !cx.store.forget(id)? {
-                return Err(Fail::Error(format!("There is no memory {id}."), "Check the number in Memory.".into()));
+            if let Some(id) = args["id"].as_i64() {
+                if !cx.store.forget(id)? {
+                    return Err(Fail::Error(format!("There is no memory {id}."), "Check the number in Memory.".into()));
+                }
+                return Ok(Output::new(format!("Memory {id} is deleted."), json!({ "id": id })));
             }
-            Ok(Output::new(format!("Memory {id} is deleted."), json!({ "id": id })))
+            // "Forget that preference" or "forget the Chrome preference": find the one it means, or ask which number.
+            let query = text(args, "query")?.to_lowercase();
+            let wants_temporary = query.contains("temporary");
+            let needle = query.replace("temporary", "").replace("preference", "").trim().replace("about ", "").into_bytes();
+            let needle = String::from_utf8_lossy(&needle).to_string();
+            let all = cx.store.all_memories()?;
+            let matches: Vec<_> = all.iter().filter(|m| {
+                let kind_ok = if wants_temporary { m.category == crate::memory::TEMPORARY } else { m.category == crate::memory::PREFERENCE };
+                kind_ok && (needle.is_empty() || m.content.to_lowercase().contains(&needle))
+            }).collect();
+            match matches.as_slice() {
+                [] => Err(Fail::Error("I don't have a memory like that.".into(), "Say what it was about, or check the numbers in Memory.".into())),
+                [one] => {
+                    let id = one.id;
+                    if !cx.store.forget(id)? {
+                        return Err(Fail::Error(format!("There is no memory {id}."), "Check the number in Memory.".into()));
+                    }
+                    Ok(Output::new(format!("Memory {id} is deleted: {}.", one.content.trim_end_matches('.')), json!({ "id": id })))
+                }
+                many => Err(Fail::Error(
+                    format!("I have {} memories like that: {}.", many.len(), many.iter().map(|m| format!("{} ({})", m.id, m.content)).collect::<Vec<_>>().join("; ")),
+                    "Say \"forget\" and its number.".into(),
+                )),
+            }
         }
         "todo.add" => {
             let what = text(args, "text")?;
@@ -1570,6 +1933,100 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<Pr
                 },
             }
         }
+        "browser.tabs" => {
+            let session = browser_session(cx, false)?;
+            let fresh = session.tabs().map_err(browser_fail)?;
+            let reported = out.data["tabs"].as_array().cloned().unwrap_or_default();
+            let all_there = reported.iter().all(|t| fresh.iter().any(|f| f["id"] == t["id"] && f["url"] == t["url"]));
+            if all_there {
+                seen(format!("Read {} open tab{} from {}.", fresh.len(), if fresh.len() == 1 { "" } else { "s" }, out.data["browser"].as_str().unwrap_or("the browser")))
+            } else {
+                unsure("The tabs changed while I looked.".to_string(), "A tab was closed or moved.".to_string())
+            }
+        }
+        "browser.open" | "browser.read" => {
+            let session = browser_session(cx, false)?;
+            let id = out.data["id"].as_str().ok_or_else(|| Fail::Error("No tab was named.".into(), "Try again.".into()))?;
+            let mut page = session.page(id).map_err(browser_fail)?;
+            let fresh = page.snapshot().map_err(browser_fail)?;
+            let title = out.data["title"].as_str().unwrap_or("");
+            let url = out.data["url"].as_str().unwrap_or("");
+            if fresh["title"].as_str() == Some(title) && crate::browser::same_page(fresh["url"].as_str().unwrap_or(""), url) {
+                seen(format!("Read tab {id} live: \"{title}\" at {url}."))
+            } else {
+                failed(format!("The tab now shows \"{}\" at {} instead.", fresh["title"].as_str().unwrap_or(""), fresh["url"].as_str().unwrap_or("")))
+            }
+        }
+        "browser.click" => {
+            let session = browser_session(cx, false)?;
+            let id = out.data["id"].as_str().unwrap_or("");
+            let mut page = session.page(id).map_err(browser_fail)?;
+            let fresh = page.snapshot().map_err(browser_fail)?;
+            let after = &out.data["after"];
+            if fresh["url"] != after["url"] || fresh["title"] != after["title"] {
+                return failed("The page changed again after the click.".into());
+            }
+            if out.data["changed"] == true {
+                seen(format!("Clicked \"{}\". The page changed: it now shows \"{}\" at {}.", out.data["clicked"].as_str().unwrap_or(""), fresh["title"].as_str().unwrap_or(""), fresh["url"].as_str().unwrap_or("")))
+            } else {
+                unsure(format!("I clicked \"{}\" on the page, but nothing on the page visibly changed.", out.data["clicked"].as_str().unwrap_or("")), "The title, address and text stayed the same.".to_string())
+            }
+        }
+        "browser.type" => {
+            let session = browser_session(cx, false)?;
+            let id = out.data["id"].as_str().unwrap_or("");
+            let mut page = session.page(id).map_err(browser_fail)?;
+            let snap = page.snapshot().map_err(browser_fail)?;
+            let value = out.data["value"].as_str().unwrap_or("");
+            if value.is_empty() {
+                return unsure("The field stayed empty.".to_string(), "The page did not accept the text.".to_string());
+            }
+            let shown = snap["text"].as_str().unwrap_or("").contains(value)
+                || snap["elements"].as_array().into_iter().flatten().any(|e| e["name"].as_str().is_some_and(|n| n.contains(value)));
+            if shown {
+                seen(format!("Read the field back from the live page: it holds \"{value}\"."))
+            } else {
+                unsure(format!("The field read \"{value}\" right after typing, but the page no longer shows it."), "The page may clear the field or hide its value.".to_string())
+            }
+        }
+        "browser.scroll" => {
+            let session = browser_session(cx, false)?;
+            let id = out.data["id"].as_str().unwrap_or("");
+            let mut page = session.page(id).map_err(browser_fail)?;
+            let fresh = page.eval("window.scrollY").map_err(browser_fail)?;
+            let after = out.data["after"].as_f64().unwrap_or(-1.0);
+            if (fresh.as_f64().unwrap_or(-2.0) - after).abs() <= 2.0 {
+                seen(format!("The live page is at scroll position {after:.0}."))
+            } else {
+                failed("The page is not where the scroll left it.".into())
+            }
+        }
+        "browser.screenshot" => {
+            let path = PathBuf::from(out.data["path"].as_str().unwrap_or(""));
+            match std::fs::read(&path) {
+                Ok(bytes) if bytes.starts_with(b"\x89PNG") && Some(bytes.len() as u64) == out.data["bytes"].as_u64() => seen(format!("The PNG file {} exists with {} bytes.", path.display(), bytes.len())),
+                Ok(_) => failed("The picture file is not a valid PNG.".into()),
+                Err(e) => failed(format!("The picture could not be read back: {e}")),
+            }
+        }
+        "mcp.servers" => {
+            let servers = crate::mcp_client::public_list(cx.folder);
+            let count = out.data["servers"].as_array().map_or(0, Vec::len);
+            if servers.len() == count {
+                seen(format!("Read {count} MCP server settings back from mcp.json."))
+            } else {
+                failed("The MCP settings changed while I read them.".into())
+            }
+        }
+        "mcp.call" => {
+            let tool = out.data["tool"].as_str().unwrap_or("the tool");
+            let server = out.data["server"].as_str().unwrap_or("the server");
+            let text = out.data["text"].as_str().unwrap_or("");
+            if out.data["result"]["isError"] == true {
+                return failed(format!("{tool} on {server} reported an error: {}", text.chars().take(300).collect::<String>()));
+            }
+            unsure(format!("{tool} on {server} replied: {}", text.chars().take(400).collect::<String>()), "The answer came from an external MCP server and is not independently verified.".to_string())
+        }
         "web.search" | "web.open" | "web.play" => page_shown(tool, out, cx),
         "web.research" => match out.data["by"].as_str() {
             Some("Wikipedia") => seen(match out.data["note"].as_str().filter(|n| !n.is_empty()) {
@@ -1622,6 +2079,9 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<Pr
             if out.data["seen"] == true { seen(why) } else { unsure(out.text.clone(), why) }
         }
         "input.select" => seen("The program reports those words as selected."),
+        "wait_for" | "wait_gone" | "watch_id" => {
+            if out.data["seen"] == true { seen(out.data["saw"].as_str().unwrap_or("Seen in the window.")) } else { unsure(out.text.clone(), out.data["saw"].as_str().unwrap_or("It was not seen in the window.")) }
+        }
         "input.set" => adjust::proof(out),
         "video.find" => page_shown(tool, out, cx),
         "about.creator" => seen("Written into me by Sodiol, from his public portfolio."),
@@ -1669,7 +2129,7 @@ pub fn verify(tool: &str, args: &Value, out: &Output, cx: &Context) -> Result<Pr
         "memory.save" => {
             let id = out.data["id"].as_i64().unwrap_or(-1);
             match cx.store.memory(id)? {
-                Some(m) if json!(m) == out.data => seen(format!("Read back memory {id} from disk.")),
+                Some(m) if json!(m) == out.data => seen(format!("Read back memory {id} from disk as a {}.", m.category)),
                 _ => failed("The memory could not be read back.".into()),
             }
         }
@@ -1760,6 +2220,22 @@ fn page_shown(tool: &str, out: &Output, cx: &Context) -> Result<Proof, Fail> {
     }
 }
 
+fn browser_fail(why: String) -> Fail {
+    Fail::Error(format!("The browser: {why}"), "Check that Chrome or Edge is installed, then try again.".into())
+}
+
+fn browser_session(cx: &Context, headless: bool) -> Result<crate::browser::Session, Fail> {
+    crate::browser::ensure(cx.folder, headless || std::env::var("JARVIS_BROWSER_HEADLESS").is_ok()).map_err(browser_fail)
+}
+
+/// The tab an action is about, opened when there is none yet.
+fn browser_tab(cx: &Context, tab: Option<&str>) -> Result<(crate::browser::Session, String, crate::browser::Page), Fail> {
+    let session = browser_session(cx, false)?;
+    let id = session.target(tab.unwrap_or("")).map_err(browser_fail)?;
+    let page = session.page(&id).map_err(browser_fail)?;
+    Ok((session, id, page))
+}
+
 const REMEMBERED: i64 = 30 * 60 * 1000;
 
 /// What an AI has to know to understand a request: the change at hand, a running job, and where the owner is working.
@@ -1792,9 +2268,18 @@ fn about_creator(of: &str) -> Output {
     Output::new(format!("{opening}\n\n{facts}\nMore about him: [his portfolio](https://sodiol-sayem.vercel.app)"), json!({ "by": "jarvis" }))
 }
 
-/// Answers with Google when it is on, and with the AI on this computer when it isn't or can't.
-fn chat(cx: &Context) -> Result<Output, Fail> {
+/// Answers with the provider chosen in Settings: Google, the AI on this computer, a vendor program, or a service
+/// with the owner's own key. The chosen one answers alone; there is no quiet fallback to another.
+fn chat(args: &Value, cx: &Context) -> Result<Output, Fail> {
+    let question = args["question"].as_str().map(str::trim).filter(|q| !q.is_empty());
+    let route = crate::provider_think::route(cx);
+    if let crate::provider_think::Route::Catalog(kind) = route {
+        // The chosen provider answers alone, with automatic routing only when the owner turned it on.
+        return crate::provider_think::think_as(cx, kind, question);
+    }
+    let ask_text = question.unwrap_or(cx.request);
     let mut why = String::new();
+    if matches!(route, crate::provider_think::Route::Google) {
     if let Some(key) = &cx.key {
         let now = cx.config.now();
         let question = Question {
@@ -1802,8 +2287,8 @@ fn chat(cx: &Context) -> Result<Output, Fail> {
             rules: fill(include_str!("google_rules.txt"), &cx.config),
             before: cx.store.conversation(now.timestamp().as_millisecond() - REMEMBERED, 8, true)?,
             request: match background(cx) {
-                known if known.is_empty() => cx.request.to_string(),
-                known => format!("{}\n\n[JARVIS] {known}", cx.request),
+                known if known.is_empty() => ask_text.to_string(),
+                known => format!("{}\n\n[JARVIS] {known}", ask_text),
             },
             pictures: vec![],
             actions: google_actions(),
@@ -1817,6 +2302,9 @@ fn chat(cx: &Context) -> Result<Output, Fail> {
         if !cx.config.ai_enabled || !cx.brain.can_think() {
             return Err(Fail::Error(format!("{why}."), "Commands such as \"open Chrome\" still work.".into()));
         }
+    }
+    } else if !cx.config.ai_enabled || !cx.brain.can_think() {
+        return Err(Fail::Error("The AI on this computer is not installed or is switched off.".into(), "Turn Gemma on in Settings, AI, or choose another provider.".into()));
     }
     let reply = cx.brain.ask(conversation(cx)?, cx.token, &|text| (cx.progress)(text.to_string()))?;
     let plan = reply.action.map(|(name, args)| ai::plan(&name, &args, cx.request, &cx.config.now())).transpose()?;
@@ -2170,6 +2658,69 @@ impl Expected {
             (false, true) => Output::new(format!("{did}, but \"{}\" is still there.", self.words), json!({ "seen": false, "saw": "I waited five seconds for it to go." })),
         })
     }
+}
+
+/// Waits for something to appear in a window, to go away, or to settle as one named control. Uses Windows' own
+/// control descriptions first, so a loading spinner or a dialog is noticed without taking screenshots.
+fn semantic_wait(args: &Value, cx: &Context, gone: bool, watch: bool) -> Result<Output, Fail> {
+    let what = text(args, "what")?.trim().to_string();
+    if what.is_empty() {
+        return Err(Fail::Error("I need to know what to wait for.".into(), "Name the words or the kind of control.".into()));
+    }
+    let seconds = args["timeout"].as_u64().unwrap_or(10).clamp(1, 60);
+    let target = args["window"].as_i64().and_then(|h| desktop::windows().into_iter().find(|w| w.handle as i64 == h));
+    let lower = what.to_lowercase();
+    let dialog = ["dialog", "a dialog", "the dialog", "popup", "pop-up", "prompt", "alert"].contains(&lower.as_str());
+    let here = || target.clone().or_else(desktop::active);
+    let present = || -> bool {
+        if dialog {
+            let handle = here().map_or(0, |w| w.handle);
+            return desktop::in_the_way(handle).is_some()
+                || desktop::windows().iter().any(|w| w.handle != handle && w.pid == here().map_or(0, |h| h.pid) && !w.title.trim().is_empty() && desktop::in_the_way(w.handle).is_some());
+        }
+        here().is_some_and(|w| screen::shows(&w, &what)) || desktop::active().is_some_and(|w| screen::shows(&w, &what))
+    };
+    let is_present = |on: bool| -> Result<bool, Fail> {
+        Ok(desktop::wait_for(cx.token, Duration::from_secs(seconds), || ((present() != gone) == on).then_some(()))?.is_some())
+    };
+    if gone {
+        let ok = is_present(true)?;
+        let text = if ok { format!("\"{what}\" is gone.") } else { format!("\"{what}\" is still there after {seconds} seconds.") };
+        return Ok(Output::new(text, json!({ "seen": ok, "saw": if ok { format!("\"{what}\" is no longer in the window.") } else { format!("\"{what}\" stayed for {seconds} seconds.") } })));
+    }
+    // For a control, wait until it can be named and has stopped moving before returning its identity.
+    if watch {
+        let mut last: Option<(isize, String, String, [i32; 4])> = None;
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            cx.token.check()?;
+            if let Some(w) = here().or_else(desktop::active) {
+                let all = screen::controls(&w).unwrap_or_default();
+                let found = all.into_iter().find(|c| {
+                    let name = c.name.to_lowercase();
+                    name == lower || name.contains(&lower)
+                });
+                if let Some(item) = found {
+                    let rect = [item.rect.left, item.rect.top, item.rect.right - item.rect.left, item.rect.bottom - item.rect.top];
+                    let id = format!("{}:{}:{}", w.handle, item.kind, item.name);
+                    if last.as_ref().is_some_and(|(h, _, n, r)| *h == w.handle && *n == item.name && *r == rect) {
+                        let data = json!({ "seen": true, "id": id, "name": item.name, "kind": item.kind, "window": w.handle, "rect": rect, "saw": format!("Windows reports a {} called \"{}\" at ({}, {}).", item.kind, item.name, rect[0], rect[1]) });
+                        return Ok(Output::new(format!("\"{}\" is there and steady.", item.name), data));
+                    }
+                    last = Some((w.handle, id, item.name, rect));
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            sleep(Duration::from_millis(180));
+        }
+        return Ok(Output::new(format!("I did not find a control called \"{what}\" after {seconds} seconds."), json!({ "seen": false, "saw": format!("Windows UI Automation did not report \"{what}\" in the window.") })));
+    }
+    let ok = is_present(true)?;
+    let text = if ok { format!("\"{what}\" is there now.") } else { format!("\"{what}\" did not appear within {seconds} seconds.") };
+    let data = json!({ "seen": ok, "saw": if ok { format!("The window now shows \"{what}\".") } else { format!("The window did not show \"{what}\" in {seconds} seconds.") } });
+    Ok(Output::new(text, data))
 }
 
 /// Chooses a video by what the owner asked for, and only plays one that fits.

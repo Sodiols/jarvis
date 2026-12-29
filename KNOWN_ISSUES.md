@@ -1,5 +1,15 @@
 # Known issues
 
+## V9 (branch `v9`, work in progress)
+
+- **Provider selection is not wired to chat yet.** The catalog, discovery, config fields and Settings list exist, and `jarvis providers` finds real CLIs on this PC. Chat still uses Google Gemini or local Gemma. HTTP request builders for OpenAI, Anthropic and Gemini were never sent to a real endpoint.
+- **CLI/ACP provider adapters are not built.** Only catalog/discovery and the `providers`, `uia-dump`, `net-check` commands exist.
+- **Semantic waits are not proven on a real window.** `wait_for`, `wait_gone` and `watch_id` compile and parse, but no real application was waited on in this session.
+- **Agenda resume was tested with unit/integration tests only.** Auto-resume when an unrelated task finishes without `scratch that` is not implemented; only scratch/replacement paths resume.
+- **Notch/companion visual parity is incomplete.** Palette and 224 px sidebar changed, but notch geometry/states, expanded rows and companion timeline are not built, and no screenshot comparison was done.
+- **Not started:** agent cursor overlay, browser tab reuse, Blender/CapCut/Excalidraw/Google Docs demo workflows, MCP, installer, updater/signing, full CLI, long-session pre-compaction.
+- **Full `npm run test:app`, real desktop tests and Tauri build bundle were not run.**
+
 ## V8 and V8.1: what is open
 
 - **Real Google was never used**, only a pretend one on this PC. New in V8.1 and read only from Google's documentation: reading aloud with the speech service, looking things up beside the talk, Indian English for listening, the shorter pause at the end of a sentence. If Google refuses how a conversation is set up, he asks for less, twice. The rest shows in the [owner's checklist](OWNER_CHECKLIST.md).
@@ -42,3 +52,13 @@ Tests never use the owner's Google key, so these work only against a pretend Goo
 - Skills that run commands. JARVIS never runs a shell command.
 - Posting, sending, buying and deleting without a yes, also where a video shows it.
 - Calendar, Gmail and other accounts. They need a sign-in that isn't built.
+
+## V9 providers and UI (status as of 2026-12-28)
+
+- **Antigravity is signed in, but the installed account reports "You do not have a valid license of this product (#3501)" over `agy acp`.** JARVIS authenticates and opens a session, and the refusal is reported as a failed request, not a success. This does not block other providers or commands.
+- Codex, Claude Code, Cursor, OpenCode, Grok, Kiro and Pi are not installed on this PC. Their adapters compile and follow the vendor protocols studied from the reference, but none was run against a real signed-in program. Settings and the 20 s provider watcher now refresh installed/signed-in state live; a real newly installed CLI was not tested.
+- OpenAI, Anthropic, Gemini BYOK and NVIDIA NIM were never called with a real key. HTTP now streams SSE and cancels in flight; that path is proven only against a local fake server, not a vendor endpoint.
+- Automatic routing (`provider_routing: auto`), shared compressed context and persistent `provider_turns` memory are unit-tested. No real long session, pre-warming or 0 ms swap was run.
+- MCP server over stdio (`jarvis mcp`) exposes read-only tools only; MCP client management, authenticated loopback HTTP and `connect` are not built. No external MCP client was connected yet.
+- Notch mode and the click-through agent cursor build and type-check, but were not visually compared with BUADive reference screenshots. Real browser tab reuse was not run against a real browser.
+- Blender, CapCut, Excalidraw demo workflows, packaging/updater/signing and most CLI commands remain open. The provider's own tools and permission requests are always refused; it only proposes JARVIS's listed actions.
